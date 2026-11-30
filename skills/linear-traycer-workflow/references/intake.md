@@ -80,6 +80,8 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
 
+`fallback`은 완료 영수증만의 필드가 아니다. 차단(`blocked`)·취소(`cancelled`) 영수증도 그때까지 일어난 전환과 상향을 같은 형식으로 남긴다. 차단 사유가 리뷰 상한이 아니어도(기준 브랜치 실패, 선행 이슈 대기, 오너 결정 등) 마찬가지다. `from`·`to`에는 모델 이름이 아니라 계열(`policy.json`의 `families` 키, 예: `codex`)을 적고 `role`을 빠뜨리지 않는다. 기록이 없거나 형식이 틀리면 평가기(factory-eval)가 상향 모델로 돈 구현 세션을 '상향 기록 누락' 또는 판정 불가로 잡는다 (JAY-598·639·644, 2026-11-30).
+
 ```json
 {"implement": {"family": "claude", "model": "sonnet", "session_id": "..."},
  "fallback": [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage", "at": "..."}]}
