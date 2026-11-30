@@ -98,6 +98,18 @@ def replay(roster, fallback, policy):
     return current, actual, escalated
 
 
+def dispatch_policy(manifest, roster, current_policy):
+    """발송 때의 정책. 명세에 정책이 없으면 지금 정책이 그때와 같은지 지문으로 확인한다. 다르면 Mismatch."""
+    policy = manifest.get("policy")
+    if policy is None:
+        policy = current_policy
+        if resolver.policy_digest(policy) != roster.get("policy_digest"):
+            raise Mismatch("명세에 정책이 없고 현재 정책이 발송 때와 달라 대조할 수 없음")
+    elif resolver.policy_digest(policy) != roster.get("policy_digest"):
+        raise Mismatch("명세의 정책이 roster를 계산한 정책과 다름")
+    return policy
+
+
 def escalation_skip(expected, escalated, rounds):
     """리뷰가 3회째까지 갔다면 2회째 지적 뒤에 구현을 올렸어야 한다. 올릴 대상이 있었는데 기록이 없으면 사유를 돌려준다."""
     if type(rounds) is int and rounds >= 3 and not escalated and expected.get("escalation"):
@@ -116,11 +128,11 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     if not isinstance(review, dict):
         return None
     roster = manifest["roster"]
-    policy = manifest.get("policy") or current_policy
     try:
+        policy = dispatch_policy(manifest, roster, current_policy)
         expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy)
     except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
-        return "fallback 기록을 대조할 수 없음: %s" % exc
+        return "대조 불가(상향 여부를 확인할 수 없음): %s" % exc
     return escalation_skip(expected, escalated, review.get("rounds"))
 
 
@@ -145,14 +157,7 @@ def compare(manifest, receipt, current_policy):
     roster = manifest["roster"]
     if not isinstance(roster, dict) or roster.get("lane") not in LANE_RANK or not isinstance(roster.get("roles"), dict):
         raise Mismatch("명세의 roster가 올바르지 않음")
-    # 발송 때의 정책으로 대조한다. 명세에 정책이 없으면 지금 정책이 그때와 같은지 지문으로 확인한다.
-    policy = manifest.get("policy")
-    if policy is None:
-        policy = current_policy
-        if resolver.policy_digest(policy) != roster.get("policy_digest"):
-            raise Mismatch("명세에 정책이 없고 현재 정책이 발송 때와 달라 대조할 수 없음")
-    elif resolver.policy_digest(policy) != roster.get("policy_digest"):
-        raise Mismatch("명세의 정책이 roster를 계산한 정책과 다름")
+    policy = dispatch_policy(manifest, roster, current_policy)
 
     reasons = []
     lane = receipt.get("lane")

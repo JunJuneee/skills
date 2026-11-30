@@ -260,6 +260,38 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "x"}, POLICY))
         self.assertIsNone(receipt.blocked_escalation_skip({}, blocked, POLICY))
 
+    def test_blocked_check_uses_the_dispatch_policy(self):
+        r = roster()
+        blocked = done(r, status="blocked", review={"rounds": 3})
+        changed = copy.deepcopy(POLICY)
+        changed["lanes"]["M"]["implement_tier"] = "heavy"
+        # 명세에 정책이 없고 지금 정책이 바뀌었으면 '대조 불가'다(정상으로 보지 않는다).
+        self.assertIn("대조 불가", receipt.blocked_escalation_skip({"roster": r}, blocked, changed))
+        # 명세의 정책 스냅샷이 맞으면 지금 정책이 바뀌어도 그때 정책으로 판정한다.
+        self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r, "policy": POLICY}, blocked, changed))
+        # 스냅샷 지문이 roster와 다르면 대조 불가.
+        self.assertIn("대조 불가", receipt.blocked_escalation_skip({"roster": r, "policy": changed}, blocked, POLICY))
+
+    def test_blocked_escalation_cli(self):
+        import io, json, tempfile, contextlib
+        r = roster()
+        with tempfile.TemporaryDirectory() as d:
+            m, rc = os.path.join(d, "m.json"), os.path.join(d, "r.json")
+            json.dump({"roster": r, "policy": POLICY}, open(m, "w"))
+            for body, code, skipped in ((done(r, status="blocked", review={"rounds": 3}), 2, True),
+                                        (dict(self.raised(r, 3), status="blocked"), 0, False)):
+                json.dump(body, open(rc, "w"))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(receipt.main(["blocked-escalation", "--manifest", m, "--receipt", rc]), code)
+                self.assertEqual(json.loads(out.getvalue())["skipped"], skipped)
+
+    def test_round_three_night_qwen_without_escalation_is_rejected(self):
+        r = roster(now=NIGHT)
+        if r["escalation"]:
+            self.assertFalse(self.check(r, done(r, review={"rounds": 3}))[0])
+            self.assertTrue(self.check(r, self.raised(r, 3))[0])
+
     def test_transcript_verification_and_alias_exception(self):
         r = roster(switch="off")  # Claude 리뷰어
         alias = {"verified_from_transcript": False, "alias_only": True}
