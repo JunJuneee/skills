@@ -117,6 +117,21 @@ def escalation_skip(expected, escalated, rounds):
     return None
 
 
+MISSING_RECORD = "리뷰 상한 차단"
+UNVERIFIABLE = "대조 불가"
+
+
+def skip_kind(reason):
+    """점검 결과의 종류. 알림이 실제 상향 생략과 기록 누락·대조 불가를 구분해 말하게 한다."""
+    if not reason:
+        return None
+    if reason.startswith(MISSING_RECORD):
+        return "missing_record"
+    if reason.startswith(UNVERIFIABLE):
+        return "unverifiable"
+    return "escalation_skipped"
+
+
 def blocked_escalation_skip(manifest, receipt, current_policy):
     """blocked·cancelled 영수증용 점검. 상향을 건너뛰고 리뷰 상한까지 간 실행이면 사유, 아니면 None.
 
@@ -246,7 +261,8 @@ def main(argv=None):
             receipt = json.load(f)
         if args.command == "blocked-escalation":
             reason = blocked_escalation_skip(manifest, receipt, resolver.load_policy(args.policy))
-            json.dump({"skipped": bool(reason), "reason": reason}, sys.stdout, ensure_ascii=False, indent=2)
+            json.dump({"skipped": bool(reason), "kind": skip_kind(reason), "reason": reason},
+                      sys.stdout, ensure_ascii=False, indent=2)
             sys.stdout.write("\n")
             return 2 if reason else 0
         ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy))
