@@ -221,14 +221,76 @@ class ReceiptTest(unittest.TestCase):
         del unmarked["review"]["same_family"]
         self.assertTrue(any("same_family 표시" in x for x in self.check(r, unmarked)[1]))
 
+    def raised(self, r, rounds):
+        """2회째 뒤 상향을 기록한 영수증(리뷰 3회째까지 간 경우의 올바른 모양)."""
+        up = r["escalation"]
+        src = r["roles"]["implement"]["family"]
+        record = {"role": "implement", "from": src, "to": up["family"], "reason": "escalation"}
+        return done(r, implement={"family": up["family"], "model": up["model"]}, review={"rounds": rounds}, fallback=[record])
+
     def test_round_cap_and_unresolved_findings(self):
         r = roster()
-        self.assertTrue(self.check(r, done(r, review={"rounds": 3}))[0])
-        self.assertTrue(any("상한" in x for x in self.check(r, done(r, review={"rounds": 4}))[1]))
+        self.assertTrue(self.check(r, self.raised(r, 3))[0])
+        self.assertTrue(any("상한" in x for x in self.check(r, self.raised(r, 4))[1]))
         self.assertFalse(self.check(r, done(r, review={"unresolved_valid_findings": 1}))[0])
         small = roster(lane="S")
-        self.assertTrue(self.check(small, done(small, review={"rounds": 3}))[0])
-        self.assertFalse(self.check(small, done(small, review={"rounds": 4}))[0])
+        self.assertTrue(self.check(small, self.raised(small, 3))[0])
+        self.assertFalse(self.check(small, self.raised(small, 4))[0])
+
+    def test_round_three_without_escalation_is_rejected(self):
+        # JAY-598(2026-11-30): 리뷰 3회를 돌며 2회째 상향을 건너뛰었다.
+        r = roster()
+        ok, why, _ = self.check(r, done(r, review={"rounds": 3}))
+        self.assertFalse(ok)
+        self.assertTrue(any("구현 상향" in x for x in why))
+        self.assertTrue(self.check(r, done(r, review={"rounds": 2}))[0])  # 2회째 통과는 상향 불필요
+        # 올릴 대상이 없는 L 줄은 3회째여도 상향이 없어도 된다.
+        high = roster(lane="L")
+        self.assertIsNone(high["escalation"])
+        self.assertTrue(self.check(high, done(high, review={"rounds": 3}))[0])
+
+    def test_blocked_receipt_escalation_check(self):
+        r = roster()
+        blocked = done(r, status="blocked", review={"rounds": 3, "unresolved_valid_findings": 2})
+        self.assertTrue(receipt.validate({"roster": r}, blocked, POLICY)[0])  # 차단 영수증은 대조하지 않는다
+        self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r}, blocked, POLICY))
+        fixed = dict(self.raised(r, 3), status="blocked")
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, fixed, POLICY))
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, done(r, status="blocked", review={"rounds": 2}), POLICY))
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "x"}, POLICY))
+        self.assertIsNone(receipt.blocked_escalation_skip({}, blocked, POLICY))
+
+    def test_blocked_check_uses_the_dispatch_policy(self):
+        r = roster()
+        blocked = done(r, status="blocked", review={"rounds": 3})
+        changed = copy.deepcopy(POLICY)
+        changed["lanes"]["M"]["implement_tier"] = "heavy"
+        # 명세에 정책이 없고 지금 정책이 바뀌었으면 '대조 불가'다(정상으로 보지 않는다).
+        self.assertIn("대조 불가", receipt.blocked_escalation_skip({"roster": r}, blocked, changed))
+        # 명세의 정책 스냅샷이 맞으면 지금 정책이 바뀌어도 그때 정책으로 판정한다.
+        self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r, "policy": POLICY}, blocked, changed))
+        # 스냅샷 지문이 roster와 다르면 대조 불가.
+        self.assertIn("대조 불가", receipt.blocked_escalation_skip({"roster": r, "policy": changed}, blocked, POLICY))
+
+    def test_blocked_escalation_cli(self):
+        import io, json, tempfile, contextlib
+        r = roster()
+        with tempfile.TemporaryDirectory() as d:
+            m, rc = os.path.join(d, "m.json"), os.path.join(d, "r.json")
+            json.dump({"roster": r, "policy": POLICY}, open(m, "w"))
+            for body, code, skipped in ((done(r, status="blocked", review={"rounds": 3}), 2, True),
+                                        (dict(self.raised(r, 3), status="blocked"), 0, False)):
+                json.dump(body, open(rc, "w"))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(receipt.main(["blocked-escalation", "--manifest", m, "--receipt", rc]), code)
+                self.assertEqual(json.loads(out.getvalue())["skipped"], skipped)
+
+    def test_round_three_night_qwen_without_escalation_is_rejected(self):
+        r = roster(now=NIGHT)
+        if r["escalation"]:
+            self.assertFalse(self.check(r, done(r, review={"rounds": 3}))[0])
+            self.assertTrue(self.check(r, self.raised(r, 3))[0])
 
     def test_transcript_verification_and_alias_exception(self):
         r = roster(switch="off")  # Claude 리뷰어
