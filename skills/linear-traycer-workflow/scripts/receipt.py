@@ -117,6 +117,21 @@ def escalation_skip(expected, escalated, rounds):
     return None
 
 
+MISSING_RECORD = "리뷰 상한 차단"
+UNVERIFIABLE = "대조 불가"
+
+
+def skip_kind(reason):
+    """점검 결과의 종류. 알림이 실제 상향 생략과 기록 누락·대조 불가를 구분해 말하게 한다."""
+    if not reason:
+        return None
+    if reason.startswith(MISSING_RECORD):
+        return "missing_record"
+    if reason.startswith(UNVERIFIABLE):
+        return "unverifiable"
+    return "escalation_skipped"
+
+
 def blocked_escalation_skip(manifest, receipt, current_policy):
     """blocked·cancelled 영수증용 점검. 상향을 건너뛰고 리뷰 상한까지 간 실행이면 사유, 아니면 None.
 
@@ -125,8 +140,13 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     if not isinstance(manifest, dict) or "roster" not in manifest or not isinstance(receipt, dict):
         return None
     review = receipt.get("review")
-    if not isinstance(review, dict):
+    limit_kind = receipt.get("blocked_kind") == "review_limit"
+    if not isinstance(review, dict) or type(review.get("rounds")) is not int:
+        if limit_kind:
+            return "리뷰 상한 차단(blocked_kind review_limit)인데 review·rounds 기록이 없어 상향 여부를 확인할 수 없음"
         return None
+    if limit_kind and not isinstance(receipt.get("fallback", []), list):
+        return "리뷰 상한 차단인데 fallback이 목록이 아님"
     roster = manifest["roster"]
     try:
         policy = dispatch_policy(manifest, roster, current_policy)
@@ -241,7 +261,8 @@ def main(argv=None):
             receipt = json.load(f)
         if args.command == "blocked-escalation":
             reason = blocked_escalation_skip(manifest, receipt, resolver.load_policy(args.policy))
-            json.dump({"skipped": bool(reason), "reason": reason}, sys.stdout, ensure_ascii=False, indent=2)
+            json.dump({"skipped": bool(reason), "kind": skip_kind(reason), "reason": reason},
+                      sys.stdout, ensure_ascii=False, indent=2)
             sys.stdout.write("\n")
             return 2 if reason else 0
         ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy))

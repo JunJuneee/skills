@@ -260,6 +260,16 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "x"}, POLICY))
         self.assertIsNone(receipt.blocked_escalation_skip({}, blocked, POLICY))
 
+    def test_review_limit_blocked_without_record_is_reported(self):
+        r = roster()
+        bare = {"status": "blocked", "blocked_kind": "review_limit", "reason": "limit"}
+        self.assertIn("기록이 없어", receipt.blocked_escalation_skip({"roster": r}, bare, POLICY))
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "other"}, POLICY))
+        recorded = dict(self.raised(r, 3), status="blocked", blocked_kind="review_limit")
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, recorded, POLICY))
+        skipped = done(r, status="blocked", blocked_kind="review_limit", review={"rounds": 3})
+        self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r}, skipped, POLICY))
+
     def test_blocked_check_uses_the_dispatch_policy(self):
         r = roster()
         blocked = done(r, status="blocked", review={"rounds": 3})
@@ -277,14 +287,25 @@ class ReceiptTest(unittest.TestCase):
         r = roster()
         with tempfile.TemporaryDirectory() as d:
             m, rc = os.path.join(d, "m.json"), os.path.join(d, "r.json")
-            json.dump({"roster": r, "policy": POLICY}, open(m, "w"))
+            with open(m, "w") as fh:
+                json.dump({"roster": r, "policy": POLICY}, fh)
             for body, code, skipped in ((done(r, status="blocked", review={"rounds": 3}), 2, True),
                                         (dict(self.raised(r, 3), status="blocked"), 0, False)):
-                json.dump(body, open(rc, "w"))
+                with open(rc, "w") as fh:
+                    json.dump(body, fh)
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     self.assertEqual(receipt.main(["blocked-escalation", "--manifest", m, "--receipt", rc]), code)
                 self.assertEqual(json.loads(out.getvalue())["skipped"], skipped)
+        self.assertEqual(receipt.skip_kind(None), None)
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip(
+            {"roster": r}, {"status": "blocked", "blocked_kind": "review_limit"}, POLICY)), "missing_record")
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip(
+            {"roster": r}, done(r, status="blocked", review={"rounds": 3}), POLICY)), "escalation_skipped")
+        changed = copy.deepcopy(POLICY)
+        changed["lanes"]["M"]["implement_tier"] = "heavy"
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip(
+            {"roster": r}, done(r, status="blocked", review={"rounds": 3}), changed)), "unverifiable")
 
     def test_round_three_night_qwen_without_escalation_is_rejected(self):
         r = roster(now=NIGHT)
