@@ -98,6 +98,32 @@ def replay(roster, fallback, policy):
     return current, actual, escalated
 
 
+def escalation_skip(expected, escalated, rounds):
+    """리뷰가 3회째까지 갔다면 2회째 지적 뒤에 구현을 올렸어야 한다. 올릴 대상이 있었는데 기록이 없으면 사유를 돌려준다."""
+    if type(rounds) is int and rounds >= 3 and not escalated and expected.get("escalation"):
+        return "리뷰가 %d회째까지 갔는데 2회째 뒤 구현 상향(fallback reason escalation) 기록이 없음" % rounds
+    return None
+
+
+def blocked_escalation_skip(manifest, receipt, current_policy):
+    """blocked·cancelled 영수증용 점검. 상향을 건너뛰고 리뷰 상한까지 간 실행이면 사유, 아니면 None.
+
+    실행기는 blocked 영수증을 원장으로 대조하지 않으므로, 운영 감시(factory-ops)가 이 함수로 찾아 알린다.
+    """
+    if not isinstance(manifest, dict) or "roster" not in manifest or not isinstance(receipt, dict):
+        return None
+    review = receipt.get("review")
+    if not isinstance(review, dict):
+        return None
+    roster = manifest["roster"]
+    policy = manifest.get("policy") or current_policy
+    try:
+        expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy)
+    except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+        return "fallback 기록을 대조할 수 없음: %s" % exc
+    return escalation_skip(expected, escalated, review.get("rounds"))
+
+
 def validate(manifest, receipt, current_policy):
     """(통과 여부, 사유 목록, 참고). roster 키가 아예 없는 옛 명세는 대조하지 않고 통과시킨다."""
     if not isinstance(manifest, dict) or not isinstance(receipt, dict):
@@ -157,6 +183,9 @@ def compare(manifest, receipt, current_policy):
         reasons.append("구현 모델이 배정(전환 기록 반영)과 다름: %s/%s" % (implement["family"], implement["model"]))
     if escalated and (type(review.get("rounds")) is not int or review["rounds"] < 2):
         reasons.append("구현 상향은 리뷰 2회째부터인데 리뷰 횟수가 2회 미만")
+    skipped = escalation_skip(expected, escalated, review.get("rounds"))
+    if skipped:
+        reasons.append(skipped)
     reviewer = roles.get("reviewer")
     if not same_role(review, reviewer):
         reasons.append("리뷰 모델이 배정과 다름: %s/%s" % (review["family"], review["model"]))
@@ -194,6 +223,10 @@ def main(argv=None):
     v.add_argument("--manifest", required=True)
     v.add_argument("--receipt", required=True)
     v.add_argument("--policy")
+    b = sub.add_parser("blocked-escalation", help="blocked 영수증이 리뷰 2회째 상향을 건너뛰었는지 점검")
+    b.add_argument("--manifest", required=True)
+    b.add_argument("--receipt", required=True)
+    b.add_argument("--policy")
     args = p.parse_args(argv)
 
     try:
@@ -201,6 +234,11 @@ def main(argv=None):
             manifest = json.load(f)
         with open(args.receipt, encoding="utf-8") as f:
             receipt = json.load(f)
+        if args.command == "blocked-escalation":
+            reason = blocked_escalation_skip(manifest, receipt, resolver.load_policy(args.policy))
+            json.dump({"skipped": bool(reason), "reason": reason}, sys.stdout, ensure_ascii=False, indent=2)
+            sys.stdout.write("\n")
+            return 2 if reason else 0
         ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy))
     except (OSError, ValueError) as exc:
         ok, reasons, note = False, ["명세·영수증·정책을 읽을 수 없음: %s" % type(exc).__name__], None
