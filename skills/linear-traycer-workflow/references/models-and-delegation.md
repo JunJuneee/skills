@@ -133,3 +133,7 @@ rate limit·네트워크·하네스 실패가 나면 먼저 해당 시도의 실
 6. **대기:** 계산이 `wait`를 돌려주면 그 단계를 대기로 기록하고 현재 채팅에 이유와 가장 빠른 회복 시각을 남긴다. 같은 설정을 맹목 반복하거나 한도 회복까지 턴을 붙잡지 않는다. 대기가 `fallback.notify_after_wait_hours`를 넘길 것으로 보이면 그때 알린다.
 
 세션은 계속 `routing: "hold"`로 만든다. Traycer의 자동 라우팅에 맡기면 검토 세션이 작성자와 같은 계열로 바뀌어도 기록이 남지 않는다. 전환은 조율자와 실행기가 정책의 순서대로 하고 기록한다. Qwen·DeepSeek은 사용량을 미리 읽을 수 없으므로 한도 오류가 실제로 났을 때 소진으로 본다.
+## 코디네이터 멈춤 상향
+
+같은 실행에서 코디네이터가 위임 없이 턴을 끝내는 멈춤이 두 번째 발생하면 운영자가 같은 하네스의 상위 모델로 한 번 올린다 (codex gpt-6.1-terra → gpt-6.1-sol, claude sonnet → opus). 실행당 한 번만 상향하며 내리지 않는다. 운영자는 `~/automations/factory-ops/state/coordinator-escalations.jsonl`에 `run_id`, `issue`, `agent_id`, `role="coordinator"`, `from_model`, `to_model`, `reason="stall"`, `at`(ISO)을 한 줄로 기록한다.
+
