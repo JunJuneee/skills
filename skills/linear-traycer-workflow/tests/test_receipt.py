@@ -260,6 +260,16 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "x"}, POLICY))
         self.assertIsNone(receipt.blocked_escalation_skip({}, blocked, POLICY))
 
+    def test_review_limit_blocked_without_record_is_reported(self):
+        r = roster()
+        bare = {"status": "blocked", "blocked_kind": "review_limit", "reason": "limit"}
+        self.assertIn("기록이 없어", receipt.blocked_escalation_skip({"roster": r}, bare, POLICY))
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, {"status": "blocked", "reason": "other"}, POLICY))
+        recorded = dict(self.raised(r, 3), status="blocked", blocked_kind="review_limit")
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, recorded, POLICY))
+        skipped = done(r, status="blocked", blocked_kind="review_limit", review={"rounds": 3})
+        self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r}, skipped, POLICY))
+
     def test_blocked_check_uses_the_dispatch_policy(self):
         r = roster()
         blocked = done(r, status="blocked", review={"rounds": 3})
