@@ -125,8 +125,13 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     if not isinstance(manifest, dict) or "roster" not in manifest or not isinstance(receipt, dict):
         return None
     review = receipt.get("review")
-    if not isinstance(review, dict):
+    limit_kind = receipt.get("blocked_kind") == "review_limit"
+    if not isinstance(review, dict) or type(review.get("rounds")) is not int:
+        if limit_kind:
+            return "리뷰 상한 차단(blocked_kind review_limit)인데 review·rounds 기록이 없어 상향 여부를 확인할 수 없음"
         return None
+    if limit_kind and not isinstance(receipt.get("fallback", []), list):
+        return "리뷰 상한 차단인데 fallback이 목록이 아님"
     roster = manifest["roster"]
     try:
         policy = dispatch_policy(manifest, roster, current_policy)
