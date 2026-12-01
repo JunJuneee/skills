@@ -351,6 +351,62 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(high["escalation"])
         self.assertTrue(self.check(high, done(high, review={"rounds": 3}))[0])
 
+    def test_round_three_on_the_same_head_needs_no_escalation(self):
+        # JAY-719(2026-12-01, D26): 1·2·3회째가 같은 head였다. 2회째 차단은 운영자 판정 대기였고,
+        # 3회째는 코드 변경 없이 다시 확인한 리뷰라 올릴 구현이 없었다.
+        r = roster()
+        a, b = "a" * 40, "b" * 40
+        same = done(r, head_sha=a, review={"rounds": 3, "round_heads": [a, a, a]})
+        self.assertEqual(self.check(r, same), (True, [], None))
+        # 1회째 뒤에만 바뀐 것도 상향 불필요(2회째 지적 뒤의 구현이 없다).
+        self.assertTrue(self.check(r, done(r, head_sha=a, review={"rounds": 3, "round_heads": [b, a, a]}))[0])
+        # 기록이 없으면 지금처럼 바뀐 것으로 본다(fail closed).
+        ok, why, _ = self.check(r, done(r, head_sha=a, review={"rounds": 3}))
+        self.assertFalse(ok)
+        self.assertTrue(any("구현 상향" in x for x in why))
+        # 2회째 뒤 head가 바뀌었으면 상향 기록이 있어야 한다. main 병합으로 바뀐 것도 같다.
+        moved = done(r, head_sha=b, review={"rounds": 3, "round_heads": [a, a, b]})
+        self.assertTrue(any("구현 상향" in x for x in self.check(r, moved)[1]))
+        raised = self.raised(r, 3)
+        raised.update(head_sha=b)
+        raised["review"]["round_heads"] = [a, a, b]
+        self.assertEqual(self.check(r, raised), (True, [], None))
+        # 대소문자만 다른 SHA는 같은 head다.
+        self.assertTrue(self.check(r, done(r, head_sha=a, review={"rounds": 3, "round_heads": [a, a.upper(), a]}))[0])
+
+    def test_round_heads_format_is_checked(self):
+        r = roster()
+        a, b = "a" * 40, "b" * 40
+        for heads, head, word in (([a, a], a, "길이"),            # rounds 3인데 2개
+                                  ([a, a, "abc"], a, "40자리"),
+                                  ("aaa", a, "40자리"),
+                                  ([a, a, None], a, "40자리"),
+                                  ([a, a, a], b, "head_sha")):
+            ok, why, _ = self.check(r, done(r, head_sha=head, review={"rounds": 3, "round_heads": heads}))
+            self.assertFalse(ok, heads)
+            self.assertTrue(any(word in x for x in why), (heads, why))
+        # 형식이 틀리면 같은 head처럼 보여도 상향 면제를 주지 않는다.
+        ok, why, _ = self.check(r, done(r, head_sha=b, review={"rounds": 3, "round_heads": [a, a, a]}))
+        self.assertTrue(any("구현 상향" in x for x in why))
+        # 1·2회째 영수증에도 같은 검사가 적용된다.
+        self.assertTrue(self.check(r, done(r, head_sha=a, review={"rounds": 1, "round_heads": [a]}))[0])
+        self.assertFalse(self.check(r, done(r, head_sha=a, review={"rounds": 2, "round_heads": [a]}))[0])
+
+    def test_resumed_run_rerecords_the_escalation_still_in_effect(self):
+        # 앞 실행이 2회째 뒤 구현을 올렸고 이번 재개 실행도 그 상향 구현으로 고쳤다. roster와 fallback은
+        # 실행마다 새로 계산되므로 이번 영수증의 fallback에 상향을 다시 적는다.
+        r = roster()
+        a, b, c = "a" * 40, "b" * 40, "c" * 40
+        resumed = self.raised(r, 3)
+        resumed.update(head_sha=c)
+        resumed["review"]["round_heads"] = [a, b, c]
+        self.assertEqual(self.check(r, resumed), (True, [], None))
+        # 상향 구현으로 적었는데 기록이 없으면 배정과 다르다.
+        up = r["escalation"]
+        bare = done(r, head_sha=c, implement={"family": up["family"], "model": up["model"]},
+                    review={"rounds": 3, "round_heads": [a, b, c]})
+        self.assertTrue(any("구현 모델이 배정" in x for x in self.check(r, bare)[1]))
+
     def test_blocked_receipt_escalation_check(self):
         r = roster()
         blocked = done(r, status="blocked", review={"rounds": 3, "unresolved_valid_findings": 2})
@@ -371,6 +427,25 @@ class ReceiptTest(unittest.TestCase):
         self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, recorded, POLICY))
         skipped = done(r, status="blocked", blocked_kind="review_limit", review={"rounds": 3})
         self.assertIn("구현 상향", receipt.blocked_escalation_skip({"roster": r}, skipped, POLICY))
+
+    def test_blocked_check_follows_round_heads(self):
+        r = roster()
+        a, b = "a" * 40, "b" * 40
+        same = done(r, status="blocked", blocked_kind="review_limit",
+                    review={"rounds": 3, "unresolved_valid_findings": 1, "round_heads": [a, a, a]})
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, same, POLICY))
+        moved = done(r, status="blocked", blocked_kind="review_limit",
+                     review={"rounds": 3, "unresolved_valid_findings": 1, "round_heads": [a, a, b]})
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, moved, POLICY)),
+                         "escalation_skipped")
+        broken = done(r, status="blocked", blocked_kind="review_limit",
+                      review={"rounds": 3, "unresolved_valid_findings": 1, "round_heads": [a, a]})
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, broken, POLICY)),
+                         "unverifiable")
+        # 차단 영수증에 head_sha가 있으면 마지막 head와 맞아야 한다.
+        off = dict(same, head_sha=b)
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, off, POLICY)),
+                         "unverifiable")
 
     def test_blocked_check_uses_the_dispatch_policy(self):
         r = roster()
