@@ -1,5 +1,8 @@
 {
   "version": 1,
+  "burn": {
+    "switch_file": "~/.traycer/burn.env"
+  },
   "night": {
     "switch_file": "~/.traycer/night-roster.env",
     "window_kst": [23, 9]

@@ -74,6 +74,46 @@ def read_switch(policy, env=None):
     return value if value in ("auto", "on", "off") else "auto"
 
 
+def read_burn(policy, env=None):
+    """토큰을 태울 계열 설정(BURN_FAMILY·BURN_TIER·BURN_UNTIL). 파일이 우선이고, 없으면 환경변수. 끄면 None."""
+    path = os.path.expanduser(policy.get("burn", {}).get("switch_file", "~/.traycer/burn.env"))
+    values = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    values[key.strip()] = value.strip().strip("'\"")
+    else:
+        source = os.environ if env is None else env
+        values = {k: source[k] for k in ("BURN_FAMILY", "BURN_TIER", "BURN_UNTIL") if source.get(k)}
+    return parse_burn(values.get("BURN_FAMILY"), values.get("BURN_TIER"), values.get("BURN_UNTIL"))
+
+
+def parse_burn(family, tier=None, until=None):
+    """{"family", "tier", "until"} 또는 None. 계열은 claude|codex, 등급은 std|heavy, 기한은 시간대 있는 ISO 시각."""
+    if not family or family == "off":
+        return None
+    if family not in ("claude", "codex"):
+        raise ValueError("BURN_FAMILY는 claude|codex|off 중 하나: %s" % family)
+    if tier not in (None, "", "std", "heavy"):
+        raise ValueError("BURN_TIER는 std|heavy 중 하나: %s" % tier)
+    out = {"family": family, "tier": tier or None, "until": None}
+    if until:
+        at = datetime.datetime.fromisoformat(until)
+        if at.tzinfo is None:
+            raise ValueError("BURN_UNTIL에는 시간대가 있어야 함: %s" % until)
+        out["until"] = at.isoformat()
+    return out
+
+
+def burn_active(burn, now):
+    return bool(burn) and (not burn.get("until") or now < datetime.datetime.fromisoformat(burn["until"]))
+
+
 def is_night(policy, now):
     start, end = policy["night"]["window_kst"]
     hour = now.astimezone(KST).hour
@@ -93,15 +133,17 @@ def role(policy, family, tier, effort=None):
     return out
 
 
-def resolve(policy, project, lane, switch, now, exhausted=(), switches=0):
+def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=None):
     exhausted = set(exhausted)
+    burning = burn_active(burn, now)
     proj = policy["projects"].get(project, policy["default_project"])
     lane_cfg = policy["lanes"][lane]
     night = is_night(policy, now)
     # 중국 모델은 야간 구간(또는 스위치 on)에만 쓴다. 역할(구현·critique·리뷰)과 상관없이 같다.
     cn_any = proj["cn_allowed"] and switch != "off" and (switch == "on" or night)
-    cn_impl = cn_any and lane_cfg["cn_implement"]
-    primary = proj["primary"]
+    # 태울 계열이 켜져 있으면 그 계열이 구현의 첫 후보다(야간 중국 모델 구현보다 앞선다).
+    cn_impl = cn_any and lane_cfg["cn_implement"] and not burning
+    primary = burn["family"] if burning else proj["primary"]
     other = "claude" if primary == "codex" else "codex"
 
     out = {
@@ -111,7 +153,7 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0):
         "mode": "night_cn" if cn_impl else "day",
         "policy_version": policy["version"],
         "policy_digest": policy_digest(policy),
-        "inputs": {"now": now.isoformat(), "exhausted": sorted(exhausted), "switches": switches},
+        "inputs": {"now": now.isoformat(), "exhausted": sorted(exhausted), "switches": switches, "burn": burn},
         "roles": {},
         "wait": [],
         "notes": [],
@@ -144,7 +186,13 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0):
         out["wait"].append("implement")
         return out
     tier = lane_cfg["implement_tier"]
+    # 무거운 등급으로 태우는 중이면, 그 계열이 소진돼 다른 계열로 넘어가도 등급을 낮추지 않는다.
+    if burning and burn.get("tier") == "heavy":
+        tier = "heavy"
     out["roles"]["implement"] = role(policy, impl, tier)
+    if burning:
+        out["notes"].append("토큰 태우기: %s%s%s" % (burn["family"], " 무거운 등급" if tier == "heavy" else "",
+                                                 " (" + burn["until"] + "까지)" if burn.get("until") else ""))
     if impl != chain[0]:
         skipped = chain[: chain.index(impl)]
         out["notes"].append("구현 전환: " + ", ".join(skipped) + " 소진 → " + impl)
@@ -231,6 +279,7 @@ def main(argv=None):
     p.add_argument("--switches", type=int, default=0, help="이 이슈에서 이미 한 계열 전환 횟수")
     p.add_argument("--now", help="ISO 시각. 생략하면 현재 시각")
     p.add_argument("--night-roster", choices=["auto", "on", "off"], help="스위치 파일 대신 쓸 값")
+    p.add_argument("--burn", help="스위치 파일 대신 쓸 태우기 설정: claude|codex|off[:heavy]")
     p.add_argument("--policy")
     args = p.parse_args(argv)
 
@@ -244,7 +293,15 @@ def main(argv=None):
         exhausted = parse_exhausted(args.exhausted, policy)
     except ValueError as exc:
         p.error(str(exc))
-    result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches)
+    try:
+        if args.burn:
+            family, _, tier = args.burn.partition(":")
+            burn = parse_burn(family, tier or None)
+        else:
+            burn = read_burn(policy)
+    except ValueError as exc:
+        p.error(str(exc))
+    result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 3 if result["wait"] else 0

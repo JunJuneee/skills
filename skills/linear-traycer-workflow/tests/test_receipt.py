@@ -201,6 +201,52 @@ class ReceiptTest(unittest.TestCase):
                             nwe("reviewer", "deepseek", "claude")])
         self.assertFalse(self.check(night, rc)[0])
 
+    def test_burn_is_replayed_from_roster_inputs(self):
+        burn = resolve.parse_burn("claude")
+        r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, [], 0, burn)
+        self.assertEqual(self.check(r, done(r))[:2], (True, []))
+        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, ["claude"], 1, burn)
+        entry = {"role": "implement", "from": "claude", "to": "codex", "reason": "usage"}
+        self.assertEqual(self.check(r, done(after, fallback=[entry]))[:2], (True, []))
+
+    def test_burn_expiry_is_replayed_at_record_time(self):
+        start = NIGHT  # 11/22 23:30
+        burn = resolve.parse_burn("claude", None, (start + datetime.timedelta(minutes=30)).isoformat())
+        r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, burn)
+        self.assertEqual(r["roles"]["implement"]["family"], "claude")
+        later = start + datetime.timedelta(hours=1)  # 기한이 지난 야간
+        # 소진 기록에 at을 넣으면 그 시각으로 다시 계산한다.
+        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, ["claude"], 1, burn)
+        usage = {"role": "implement", "from": "claude", "to": "qwen", "reason": "usage", "at": later.isoformat()}
+        self.assertEqual(after["roles"]["implement"]["family"], "qwen")
+        self.assertEqual(self.check(r, done(after, fallback=[usage]))[:2], (True, []))
+        # 기한 뒤 리뷰어만 소진되면, 그때 돌던 리뷰어(from)는 시작 배정 그대로 본다.
+        codex = resolve.parse_burn("codex", None, (start + datetime.timedelta(minutes=30)).isoformat())
+        r2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, codex)  # Codex 구현, Qwen 리뷰
+        after2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, ["qwen"], 0, codex)
+        self.assertEqual((after2["roles"]["implement"]["family"], after2["roles"]["reviewer"]["family"]), ("codex", "deepseek"))
+        rev = {"role": "reviewer", "from": "qwen", "to": "deepseek", "reason": "usage", "at": later.isoformat()}
+        self.assertEqual(self.check(r2, done(after2, fallback=[rev]))[:2], (True, []))
+        # 기록 시각의 상향 뒤 최종 리뷰는 그 시각의 리뷰어(주간 Claude)여야 하고, 옛 야간 리뷰어(Qwen)는 안 된다.
+        long_burn = resolve.parse_burn("codex", None, (start + datetime.timedelta(hours=10)).isoformat())
+        night_r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, long_burn)
+        morning = start + datetime.timedelta(hours=11)
+        day_r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", morning, [], 0, long_burn)
+        up = day_r["escalation"]
+        esc = [{"role": "implement", "from": "codex", "to": "codex", "reason": "escalation", "at": morning.isoformat()}]
+        good = done(day_r, implement={"family": up["family"], "model": up["model"]}, review={"rounds": 2}, fallback=esc)
+        self.assertEqual(self.check(night_r, good)[:2], (True, []))
+        old_rev = night_r["roles"]["reviewer"]
+        stale = done(day_r, implement={"family": up["family"], "model": up["model"]}, fallback=esc,
+                     review={"rounds": 2, "family": old_rev["family"], "model": old_rev["model"]})
+        self.assertFalse(self.check(night_r, stale)[0])
+        # 기한이 지나 배정이 바뀐 것은 burn_end로 남긴다. 기한 전 시각이면 받지 않는다.
+        plain = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, [], 0, burn)
+        end = {"role": "implement", "from": "claude", "to": "qwen", "reason": "burn_end", "at": later.isoformat()}
+        self.assertEqual(self.check(r, done(plain, fallback=[end]))[:2], (True, []))
+        early = dict(end, at=(start + datetime.timedelta(minutes=10)).isoformat())
+        self.assertFalse(self.check(r, done(plain, fallback=[early]))[0])
+
     def test_reviewer_fallback(self):
         r = roster(lane="L", now=NIGHT)  # 구현 Codex, 리뷰어 Qwen
         after = roster(lane="L", now=NIGHT, exhausted=["qwen"])
