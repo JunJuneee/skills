@@ -81,13 +81,11 @@ def replay(roster, fallback, policy):
             raise Mismatch("fallback %d번: 구현을 배정할 수 없는 상태(대기)에서 이어진 기록" % index)
 
         if reason in ("usage", "escalation") and entry.get("at") is not None:
-            # 기록 시각이 있으면 그 시각으로 다시 계산한다(그사이 태우기 기한이나 야간 구간이 바뀌었을 수 있다).
-            at = parse_at(entry.get("at"), now, index)
-            if at != now:
-                now = at
-                current = compute()
+            # 기록 시각이 있으면 바뀐 뒤 배정(to)만 그 시각으로 계산한다(그사이 태우기 기한이나 야간 구간이 바뀌었을 수 있다).
+            # 바뀌기 전 배정(from)은 그때 실제로 돌던 세션이므로 시각만으로 바꾸지 않는다.
+            now = parse_at(entry.get("at"), now, index)
         if reason == "escalation":
-            up = current.get("escalation")
+            up = compute().get("escalation") if entry.get("at") is not None else current.get("escalation")
             if role != "implement" or escalated or not up:
                 raise Mismatch("fallback %d번: 이 시점에는 구현을 올릴 수 없음" % index)
             if source != actual["family"] or target != up["family"]:
