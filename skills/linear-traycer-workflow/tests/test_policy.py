@@ -23,9 +23,19 @@ def families(result):
 
 
 class ResolveTest(unittest.TestCase):
-    def test_day_uses_project_primary_and_qwen_review(self):
-        self.assertEqual(families(run()), ("codex", ["claude"], "qwen"))
-        self.assertEqual(families(run(project="core-ser")), ("claude", ["codex"], "qwen"))
+    def test_day_uses_project_primary_and_no_chinese_review(self):
+        self.assertEqual(families(run()), ("codex", ["claude"], "claude"))
+        self.assertEqual(families(run(project="core-ser")), ("claude", ["codex"], "codex"))
+
+    def test_chinese_models_only_inside_night_window(self):
+        at = lambda h: datetime.datetime(2026, 11, 22, h, 0, tzinfo=resolve.KST)
+        for project in ("seoulseeing", "core-ser", "coo"):
+            for lane in ("S", "M", "L"):
+                for hour in (9, 12, 18, 22):
+                    roles = run(project=project, lane=lane, now=at(hour))["roles"]
+                    used = [roles["implement"], roles.get("reviewer", {})] + roles["critics"]
+                    used += [roles[k] for k in ("test_writer", "verifier") if k in roles]
+                    self.assertFalse(any(r.get("harness") == "qwen" for r in used), (project, lane, hour))
 
     def test_night_auto_uses_chinese_models(self):
         result = run(now=NIGHT)
@@ -66,7 +76,11 @@ class ResolveTest(unittest.TestCase):
     def test_exhausted_primary_falls_back_at_same_tier(self):
         result = run(exhausted=["codex"])
         self.assertEqual(result["roles"]["implement"]["model"], "sonnet")
-        self.assertEqual(families(result), ("claude", ["deepseek"], "qwen"))
+        # 낮에는 중국 모델이 없어서 리뷰가 같은 계열(무거운 등급)로 내려간다.
+        self.assertEqual(families(result), ("claude", ["claude"], "claude"))
+        self.assertTrue(result["roles"]["reviewer"]["same_family"])
+        night = run(now=NIGHT, exhausted=["qwen", "codex"])
+        self.assertEqual(families(night), ("claude", ["deepseek"], "deepseek"))
         self.assertTrue(any("구현 전환" in note for note in result["notes"]))
 
     def test_fallback_keeps_author_and_checker_in_different_families(self):
@@ -99,12 +113,12 @@ class ResolveTest(unittest.TestCase):
 
     def test_other_family_is_used_before_same_family(self):
         # 리뷰: Qwen이 소진돼도 DeepSeek이 남아 있으면 같은 계열로 내려가지 않는다.
-        result = run(exhausted=["claude", "qwen"])
+        result = run(now=NIGHT, exhausted=["claude", "qwen"])
         self.assertEqual(families(result), ("codex", ["deepseek"], "deepseek"))
         self.assertFalse(result["roles"]["reviewer"].get("same_family"))
-        # critique: DeepSeek이 소진돼도 Qwen이 남아 있다.
-        result = run(exhausted=["claude", "deepseek"])
-        self.assertEqual(families(result), ("codex", ["qwen"], "qwen"))
+        # critique: DeepSeek이 소진돼도 Qwen이 남아 있다(L 줄은 구현이 중국 모델이 아니다).
+        result = run(lane="M", now=NIGHT, exhausted=["claude", "deepseek"])
+        self.assertEqual(families(result), ("qwen", ["codex"], "codex"))
         self.assertFalse(result["roles"]["critics"][0].get("same_family"))
 
     def test_same_family_only_when_no_other_family_is_left(self):
@@ -118,7 +132,9 @@ class ResolveTest(unittest.TestCase):
                     if "implement" in result["wait"]:
                         continue
                     impl = result["roles"]["implement"]["family"]
-                    allowed = {"claude", "codex"} | ({"qwen", "deepseek"} if switch != "off" else set())
+                    # 중국 모델은 야간 구간(auto)이나 스위치 on일 때만 후보다.
+                    cn = switch == "on" or (switch == "auto" and now == NIGHT)
+                    allowed = {"claude", "codex"} | ({"qwen", "deepseek"} if cn else set())
                     others = allowed - {impl} - set(exhausted)
                     checkers = result["roles"]["critics"] + [result["roles"].get("reviewer", {})]
                     for checker in checkers:
@@ -126,7 +142,7 @@ class ResolveTest(unittest.TestCase):
                             self.assertEqual(others, set(), (exhausted, switch))
 
     def test_high_risk_critique_never_uses_chinese_models(self):
-        result = run(lane="L", exhausted=["claude", "qwen"])
+        result = run(lane="L", now=NIGHT, exhausted=["claude", "qwen"])
         self.assertIn("critique", result["wait"])
         self.assertEqual(result["roles"]["reviewer"]["family"], "deepseek")
         for switch in ("auto", "on"):

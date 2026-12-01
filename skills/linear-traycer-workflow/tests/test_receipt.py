@@ -133,7 +133,8 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(r, done(after, implement=opus, review={"rounds": 3}, fallback=[up, out, again]))[0])
 
     def test_escalation_then_usage_in_the_same_family(self):
-        day, moved = roster(), roster(exhausted=["codex"])
+        # 낮에는 중국 리뷰어가 없어 상향할 곳이 없으므로, 리뷰어가 DeepSeek인 야간 구성으로 본다.
+        day, moved = roster(now=NIGHT, exhausted=["qwen"]), roster(now=NIGHT, exhausted=["qwen", "codex"])
         up = {"role": "implement", "from": "codex", "to": "codex", "reason": "escalation"}
         out = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
         target = moved["escalation"]
@@ -145,9 +146,25 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(day, done(moved, implement={"family": target["family"], "model": target["model"]},
                                               fallback=[out]))[0])
 
+    def test_night_window_end_switches_to_day_roster(self):
+        morning = NIGHT + datetime.timedelta(hours=11)  # 다음 날 10:30, 야간 구간 밖
+        r = roster(now=NIGHT)  # 구현 Qwen, 리뷰 DeepSeek
+        day = roster(now=morning)  # 구현 Codex, 리뷰 Claude
+        entry = {"role": "implement", "from": "qwen", "to": "codex", "reason": "night_window_end",
+                 "at": morning.isoformat()}
+        self.assertEqual(self.check(r, done(day, fallback=[entry]))[:2], (True, []))
+        # 전환 횟수에 세지 않는다: 상한까지 소진 전환을 쓴 뒤에도 할 수 있다.
+        self.assertEqual(r["inputs"]["switches"], 0)
+        # 아직 야간인 시각, 시각 없음, 중국 모델이 아닌 계열은 받지 않는다.
+        for bad in ({"at": (NIGHT + datetime.timedelta(minutes=30)).isoformat()}, {"at": None},
+                    {"at": DAY.isoformat()}, {"from": "codex"}):
+            self.assertFalse(self.check(r, done(day, fallback=[dict(entry, **bad)]))[0], bad)
+        # 주간 배정으로 바꾸지 않고 중국 리뷰어를 그대로 쓰면 안 된다.
+        self.assertFalse(self.check(r, done(r, fallback=[entry]))[0])
+
     def test_reviewer_fallback(self):
-        r = roster()  # 리뷰어 Qwen
-        after = roster(exhausted=["qwen"])
+        r = roster(lane="L", now=NIGHT)  # 구현 Codex, 리뷰어 Qwen
+        after = roster(lane="L", now=NIGHT, exhausted=["qwen"])
         self.assertEqual(after["roles"]["reviewer"]["family"], "deepseek")
         entry = {"role": "reviewer", "from": "qwen", "to": "deepseek", "reason": "usage"}
         self.assertEqual(self.check(r, done(after, fallback=[entry]))[:2], (True, []))
@@ -445,7 +462,7 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(high, done(high, review={"alias_only": True}))[0])
         # 진행 중에 L로 올라간 실행도 마찬가지다.
         self.assertFalse(self.check(r, done(r, lane="L", review=alias))[0])
-        qwen = roster()
+        qwen = roster(now=NIGHT)
         self.assertFalse(self.check(qwen, done(qwen, review=alias))[0])
 
     def test_lane_cannot_go_down_and_fields_are_required(self):

@@ -43,7 +43,9 @@ def replay(roster, fallback, policy):
     """전환 기록을 순서대로 다시 계산한다. (마지막 배정, 구현이 실제로 돌고 있어야 하는 역할)을 돌려준다.
 
     구현의 상태는 하나만 추적한다. 기록의 reason이 "escalation"이면 리뷰 2회째의 상향이고
-    "usage"이면 사용량 소진 전환이다. 기록이 그 시점의 실제 배정과 맞지 않으면 Mismatch다.
+    "usage"이면 사용량 소진 전환이고, "night_window_end"이면 야간 구간이 끝나 중국 모델에서 주간 배정으로
+    바꾼 것이다(기록의 at 시각으로 다시 계산하며 전환 횟수에 세지 않는다).
+    기록이 그 시점의 실제 배정과 맞지 않으면 Mismatch다.
     """
     inputs = roster["inputs"]
     now = datetime.datetime.fromisoformat(inputs["now"])
@@ -60,7 +62,7 @@ def replay(roster, fallback, policy):
         if not isinstance(entry, dict):
             raise Mismatch("fallback %d번이 객체가 아님" % index)
         role, source, target, reason = entry.get("role"), entry.get("from"), entry.get("to"), entry.get("reason")
-        if role not in FALLBACK_ROLES or reason not in ("usage", "escalation"):
+        if role not in FALLBACK_ROLES or reason not in ("usage", "escalation", "night_window_end"):
             raise Mismatch("fallback %d번의 role 또는 reason이 올바르지 않음" % index)
         if source not in policy["families"] or target not in policy["families"]:
             raise Mismatch("fallback %d번의 계열을 알 수 없음" % index)
@@ -74,6 +76,29 @@ def replay(roster, fallback, policy):
             if source != actual["family"] or target != up["family"]:
                 raise Mismatch("fallback %d번: 상향은 %s → %s 여야 함" % (index, actual["family"], up["family"]))
             actual, escalated = up, True
+            continue
+
+        if reason == "night_window_end":
+            try:
+                at = datetime.datetime.fromisoformat(entry.get("at"))
+            except (TypeError, ValueError):
+                raise Mismatch("fallback %d번: 야간 종료 전환에 at 시각이 없거나 올바르지 않음" % index)
+            if at.tzinfo is None or at < now:
+                raise Mismatch("fallback %d번: at 시각이 시간대가 없거나 앞선 계산보다 이름" % index)
+            if not policy["families"][source].get("cn"):
+                raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서만 함" % index)
+            if (actual["family"] if role == "implement" else family_of(current, role)) != source:
+                raise Mismatch("fallback %d번: 그 시점의 %s 배정은 %s가 아님" % (index, role, source))
+            now = at
+            current = compute()
+            if current["mode"] != "day" and roster["night_roster"] != "off":
+                raise Mismatch("fallback %d번: at 시각이 아직 야간 구간임" % index)
+            if role == "implement":
+                actual = current.get("escalation") if escalated else current["roles"].get("implement")
+                if not actual or actual["family"] != target:
+                    raise Mismatch("fallback %d번: 다시 계산한 implement 배정은 %s가 아님" % (index, target))
+            elif family_of(current, role) != target:
+                raise Mismatch("fallback %d번: 다시 계산한 %s 배정은 %s가 아님" % (index, role, target))
             continue
 
         before = actual["family"]
