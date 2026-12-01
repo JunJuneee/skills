@@ -57,6 +57,7 @@ def replay(roster, fallback, policy):
     current = compute()
     actual = current["roles"].get("implement")  # 구현이 지금 돌고 있는 역할
     escalated = False
+    window_end = None  # 마지막 야간 종료 (시각, 바꾸기 전 구현 계열, 바꾸기 전 배정)
     for index, entry in enumerate(fallback, 1):
         if not isinstance(entry, dict):
             raise Mismatch("fallback %d번이 객체가 아님" % index)
@@ -91,10 +92,15 @@ def replay(roster, fallback, policy):
             if not policy["families"][source].get("cn") or policy["families"][target].get("cn"):
                 raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서 비중국 모델로만 함" % index)
             held = actual["family"] if role == "implement" else family_of(current, role)
-            if held == target and now == at:
-                continue  # 같은 시점의 앞선 야간 종료 기록이 이미 이 역할을 바꿨다
+            if window_end and window_end[0] == at:
+                # 같은 시각의 앞선 야간 종료 기록이 이미 다시 계산했다. 바꾸기 전 배정이 from, 지금 배정이 to여야 한다.
+                was = window_end[1] if role == "implement" else family_of(window_end[2], role)
+                if was != source or held != target:
+                    raise Mismatch("fallback %d번: 같은 시각 야간 종료 전 %s 배정은 %s→%s가 아님" % (index, role, source, target))
+                continue
             if held != source:
                 raise Mismatch("fallback %d번: 그 시점의 %s 배정은 %s가 아님" % (index, role, source))
+            window_end = (at, actual["family"], current)
             now = at
             current = compute()
             if escalated:

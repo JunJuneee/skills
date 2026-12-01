@@ -176,6 +176,11 @@ class ReceiptTest(unittest.TestCase):
         both = [nwe("implement", "qwen", "codex"), nwe("reviewer", "deepseek", "claude")]
         for order in (both, both[::-1]):
             self.assertEqual(self.check(r, done(day, fallback=order))[:2], (True, []), order)
+        # 앞선 야간 종료가 없거나 바꾸기 전 배정과 from이 다르면 받지 않는다.
+        plain = roster(now=DAY)
+        self.assertFalse(self.check(plain, done(plain, fallback=[nwe("implement", "qwen", "codex", DAY)]))[0])
+        wrong = [nwe("implement", "qwen", "codex"), nwe("reviewer", "qwen", "claude")]  # 원래 리뷰어는 DeepSeek
+        self.assertFalse(self.check(r, done(day, fallback=wrong))[0])
         # 야간 중이거나 스위치 on이거나 중국→중국이면 받지 않는다.
         high = roster(lane="L", now=NIGHT)
         self.assertFalse(self.check(high, done(high, fallback=[
