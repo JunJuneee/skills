@@ -201,6 +201,14 @@ class ReceiptTest(unittest.TestCase):
                             nwe("reviewer", "deepseek", "claude")])
         self.assertFalse(self.check(night, rc)[0])
 
+    def test_burn_is_replayed_from_roster_inputs(self):
+        burn = resolve.parse_burn("claude")
+        r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, [], 0, burn)
+        self.assertEqual(self.check(r, done(r))[:2], (True, []))
+        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, ["claude"], 1, burn)
+        entry = {"role": "implement", "from": "claude", "to": "codex", "reason": "usage"}
+        self.assertEqual(self.check(r, done(after, fallback=[entry]))[:2], (True, []))
+
     def test_reviewer_fallback(self):
         r = roster(lane="L", now=NIGHT)  # 구현 Codex, 리뷰어 Qwen
         after = roster(lane="L", now=NIGHT, exhausted=["qwen"])
