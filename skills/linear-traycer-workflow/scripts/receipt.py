@@ -202,7 +202,7 @@ def changed_after_round2(review, head_sha=None):
     heads = review.get("round_heads") if isinstance(review, dict) else None
     if not isinstance(heads, list) or len(heads) < 3:
         return True
-    later = heads[2:] + ([head_sha] if isinstance(head_sha, str) and head_sha else [])
+    later = heads[2:] + ([head_sha] if isinstance(head_sha, str) and SHA.fullmatch(head_sha) else [])
     return any(h.lower() != heads[1].lower() for h in later)
 
 
@@ -256,6 +256,11 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % exc
     bad = round_heads_error(review)  # 차단은 마지막 리뷰 뒤에 head가 바뀌었을 수 있어 head_sha와 맞추지 않는다
+    head_sha = receipt.get("head_sha")
+    # round_heads가 있을 때만 head_sha가 판정에 쓰인다(없으면 어차피 바뀐 것으로 본다).
+    if (not bad and "round_heads" in review and head_sha is not None
+            and not (isinstance(head_sha, str) and SHA.fullmatch(head_sha))):
+        bad = "head_sha가 40자리 SHA가 아님"
     if bad:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % bad
     return escalation_skip(expected, escalated, review, receipt.get("head_sha"))
