@@ -340,10 +340,40 @@ class ReceiptTest(unittest.TestCase):
                       review={"rounds": 3, "unresolved_valid_findings": 1, "round_heads": [a, a]})
         self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, broken, POLICY)),
                          "unverifiable")
-        # 차단 영수증에 head_sha가 있으면 마지막 head와 맞아야 한다.
-        off = dict(same, head_sha=b)
-        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, off, POLICY)),
-                         "unverifiable")
+        # 차단 영수증의 head_sha는 마지막 리뷰 뒤 head일 수 있다. 형식 오류가 아니다.
+        pushed = done(r, status="blocked", head_sha=b,
+                      review={"rounds": 2, "unresolved_valid_findings": 1, "round_heads": [a, a]})
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, pushed, POLICY))
+        raised = dict(self.raised(r, 2), status="blocked", head_sha=b)
+        raised["review"]["round_heads"] = [a, a]
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": r}, raised, POLICY))
+        # 3회째 뒤 상향 없이 새 head를 올렸으면 2회째 뒤 변경이다.
+        after = dict(same, head_sha=b)
+        self.assertEqual(receipt.skip_kind(receipt.blocked_escalation_skip({"roster": r}, after, POLICY)),
+                         "escalation_skipped")
+
+    def test_unreadable_input_is_marked_as_an_error_not_a_verdict(self):
+        import io, json, tempfile, contextlib
+        with tempfile.TemporaryDirectory() as d:
+            m, rc = os.path.join(d, "m.json"), os.path.join(d, "r.json")
+            with open(m, "w") as fh:
+                fh.write("{broken")
+            with open(rc, "w") as fh:
+                json.dump({"status": "completed"}, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(receipt.main(["validate", "--manifest", m, "--receipt", rc]), 2)
+            data = json.loads(out.getvalue())
+            self.assertEqual((data["ok"], data["error"]), (False, "unreadable"))
+            r = roster()
+            with open(m, "w") as fh:
+                json.dump({"roster": r, "policy": POLICY}, fh)
+            with open(rc, "w") as fh:
+                json.dump(done(r, review={"rounds": 3}), fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(receipt.main(["validate", "--manifest", m, "--receipt", rc]), 2)
+            self.assertNotIn("error", json.loads(out.getvalue()))  # 판정 거부에는 error가 없다
 
     def test_blocked_check_uses_the_dispatch_policy(self):
         r = roster()
