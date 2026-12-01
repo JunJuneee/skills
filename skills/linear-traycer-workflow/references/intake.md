@@ -75,8 +75,17 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
  "implement": {"family": "codex", "model": "gpt-6.1-terra", "session_id": "..."},
  "review": {"url": "https://github.com/o/r/pull/1#issuecomment-1", "family": "qwen",
             "model": "qwen4-max-preview(openai)", "session_id": "...",
-            "verified_from_transcript": true, "rounds": 2, "unresolved_valid_findings": 0}}
+            "verified_from_transcript": true, "rounds": 2, "unresolved_valid_findings": 0,
+            "round_heads": ["<1회째 리뷰가 본 40자리 head SHA>", "<2회째 head SHA>"]}}
 ```
+
+`review.round_heads`는 회차마다 리뷰가 판정한 PR head SHA(40자리)를 순서대로 적은 목록이다. 길이는 `rounds`와 같고, 완료 영수증이면 마지막 항목이 `head_sha`와 같다. 차단 영수증의 `head_sha`는 마지막 리뷰 뒤에 올린 head일 수 있다. 이것도 2회째 뒤 변경으로 센다. 차단 영수증에 `head_sha`를 적으면 40자리 SHA여야 하고, 아니면 점검은 대조 불가(`unverifiable`)다. 원장은 이 목록으로 2회째 리뷰 뒤 구현이 바뀌었는지 본다. 3회째 이후 head가 모두 2회째와 같으면(코드 변경 없이 판정·결정을 기다렸다가 다시 확인한 리뷰) 상향을 요구하지 않는다. 목록이 없거나 형식이 틀리면 바뀐 것으로 보고 상향 기록을 요구하며, 형식 오류는 그 자체로 거부 사유다 (JAY-719, 2026-12-01).
+
+재개 실행(`agent-resume`)은 같은 PR의 앞 실행을 잇는다.
+
+- `rounds`와 `round_heads`는 같은 PR에서 이어 센다. 앞 실행 영수증의 값을 이어 적는다. 그래서 차단·취소 영수증에도 `round_heads`를 남긴다. 앞 영수증에 `round_heads`가 없으면 PR에 게시된 회차별 리뷰(각 회차는 실제 SHA를 적어 게시한다)에서 채운다. 채울 수 없으면 적지 않는다. 그러면 3회째 이후 상향 기록이 필요하다.
+- 예외: 앞 실행이 리뷰 상한(`blocked_kind: "review_limit"`)으로 끝났고 오너가 재개를 지시했으면(병합기 `owner-resume`, 이슈의 승인 댓글) 그 지시가 새 상한을 준 것이다. 이번 실행은 `rounds`와 `round_heads`를 1회째부터 다시 센다. 원장은 실행마다 받은 배정의 `limits.review_rounds`로 대조하기 때문이다. 상향 상태도 새로 시작한다. 구현은 새 배정의 `roles.implement`로 하고, 앞 실행의 상향을 다시 적지 않는다. 이번 실행에서 다시 2회째 지적을 고치게 되면 그때 상향한다. 아래 상향 재기록은 이어 세는 재개에만 해당한다. 오너 지시 없이 재개된 실행(운영자 `agent-resume`, 기준 브랜치 실패 뒤 재개 등)은 이어 센다.
+- 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 앞 실행의 전환은 이번 배정과 무관하다.
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
 
@@ -100,6 +109,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 | 실행 모델 확인 | `verified_from_transcript`가 참. Claude 별칭만 확인됐으면 `alias_only: true`를 적으며 최종 줄이 L이 아닐 때만 인정 |
 | 리뷰 세션 | 구현 세션과 다른 `session_id` |
 | 리뷰 횟수 | `limits.review_rounds` 이하이고 미해결 유효 지적 0건. 상한을 넘겼으면 완료가 아니라 차단으로 넘긴다 |
+| 상향 | 리뷰가 3회 이상이고 올릴 대상이 있으면 `escalation` 기록이 있어야 한다. 단 `round_heads`에서 3회째 이후 head가 모두 2회째와 같으면 요구하지 않는다. `round_heads`가 있으면 길이가 `rounds`와 같고 모두 40자리 SHA이며 마지막이 `head_sha`와 같아야 한다 |
 | 줄 | 명세의 줄과 같거나 높음 |
 
 종료 코드는 0 통과, 2 불일치다. 형식이 틀리거나 읽을 수 없는 입력도 2다. PR 상태·head·Linear 상태는 이 스크립트가 보지 않고 실행기가 확인한다. `roster` 키가 아예 없는 명세(이 규칙 전에 발송된 실행)와 완료가 아닌 영수증은 대조하지 않고 통과시킨다. 명세에 `policy`가 없으면 현재 정책이 발송 때와 같을 때만 대조한다.

@@ -10,6 +10,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -170,9 +171,50 @@ def dispatch_policy(manifest, roster, current_policy):
     return policy
 
 
-def escalation_skip(expected, escalated, rounds):
-    """리뷰가 3회째까지 갔다면 2회째 지적 뒤에 구현을 올렸어야 한다. 올릴 대상이 있었는데 기록이 없으면 사유를 돌려준다."""
-    if type(rounds) is int and rounds >= 3 and not escalated and expected.get("escalation"):
+SHA = re.compile(r"[0-9a-fA-F]{40}")
+
+
+def round_heads_error(review, head_sha=None):
+    """review.round_heads(회차별로 리뷰가 판정한 PR head)의 형식 오류 사유. 필드가 없거나 올바르면 None.
+
+    head_sha가 문자열이면(완료 영수증) 마지막 회차의 head가 그것과 같아야 한다.
+    """
+    if not isinstance(review, dict) or "round_heads" not in review:
+        return None
+    heads, rounds = review["round_heads"], review.get("rounds")
+    if not isinstance(heads, list) or not all(isinstance(h, str) and SHA.fullmatch(h) for h in heads):
+        return "review.round_heads는 회차별 40자리 head SHA 목록이어야 함"
+    if type(rounds) is not int or len(heads) != rounds:
+        return "review.round_heads 길이(%d)가 리뷰 횟수(%s)와 다름" % (len(heads), rounds)
+    if isinstance(head_sha, str) and heads and heads[-1].lower() != head_sha.lower():
+        return "review.round_heads의 마지막 head가 영수증 head_sha와 다름"
+    return None
+
+
+def changed_after_round2(review, head_sha=None):
+    """2회째 리뷰 뒤 구현(head)이 바뀌었는가. round_heads가 없거나 올바르지 않으면 바뀐 것으로 본다(fail closed).
+
+    head_sha가 문자열이면 그것도 마지막 head로 본다. 차단 영수증은 마지막 리뷰 뒤에 올린 head를 적을 수 있다.
+    main 병합으로 head가 바뀐 것도 구현 변경으로 센다. 병합과 수정을 구분하지 않는다.
+    """
+    if round_heads_error(review) is not None:
+        return True
+    heads = review.get("round_heads") if isinstance(review, dict) else None
+    if not isinstance(heads, list) or len(heads) < 3:
+        return True
+    later = heads[2:] + ([head_sha] if isinstance(head_sha, str) and SHA.fullmatch(head_sha) else [])
+    return any(h.lower() != heads[1].lower() for h in later)
+
+
+def escalation_skip(expected, escalated, review, head_sha=None):
+    """리뷰가 3회째까지 갔고 2회째 지적 뒤 구현이 바뀌었다면 그 구현은 올린 모델이 했어야 한다.
+
+    올릴 대상이 있었는데 기록이 없으면 사유를 돌려준다. 2회째 뒤 head가 그대로면(코드 변경 없이 판정·결정만
+    기다렸다가 다시 확인한 리뷰) 올릴 구현이 없으므로 요구하지 않는다 (JAY-719, D26).
+    """
+    rounds = review.get("rounds") if isinstance(review, dict) else None
+    if (type(rounds) is int and rounds >= 3 and not escalated and expected.get("escalation")
+            and changed_after_round2(review, head_sha)):
         return "리뷰가 %d회째까지 갔는데 2회째 뒤 구현 상향(fallback reason escalation) 기록이 없음" % rounds
     return None
 
@@ -213,7 +255,15 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
         expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy)
     except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % exc
-    return escalation_skip(expected, escalated, review.get("rounds"))
+    bad = round_heads_error(review)  # 차단은 마지막 리뷰 뒤에 head가 바뀌었을 수 있어 head_sha와 맞추지 않는다
+    head_sha = receipt.get("head_sha")
+    # round_heads가 있을 때만 head_sha가 판정에 쓰인다(없으면 어차피 바뀐 것으로 본다).
+    if (not bad and "round_heads" in review and head_sha is not None
+            and not (isinstance(head_sha, str) and SHA.fullmatch(head_sha))):
+        bad = "head_sha가 40자리 SHA가 아님"
+    if bad:
+        return "대조 불가(상향 여부를 확인할 수 없음): %s" % bad
+    return escalation_skip(expected, escalated, review, receipt.get("head_sha"))
 
 
 def validate(manifest, receipt, current_policy):
@@ -268,7 +318,10 @@ def compare(manifest, receipt, current_policy):
         reasons.append("구현 모델이 배정(전환 기록 반영)과 다름: %s/%s" % (implement["family"], implement["model"]))
     if escalated and (type(review.get("rounds")) is not int or review["rounds"] < 2):
         reasons.append("구현 상향은 리뷰 2회째부터인데 리뷰 횟수가 2회 미만")
-    skipped = escalation_skip(expected, escalated, review.get("rounds"))
+    bad = round_heads_error(review, receipt.get("head_sha"))
+    if bad:
+        reasons.append(bad)
+    skipped = escalation_skip(expected, escalated, review, receipt.get("head_sha"))
     if skipped:
         reasons.append(skipped)
     reviewer = roles.get("reviewer")
@@ -327,7 +380,11 @@ def main(argv=None):
             return 2 if reason else 0
         ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy))
     except (OSError, ValueError) as exc:
+        # 판정이 아니라 입력을 못 읽은 것이다. 운영 감시가 영수증 거부와 구분하도록 error를 붙인다.
         ok, reasons, note = False, ["명세·영수증·정책을 읽을 수 없음: %s" % type(exc).__name__], None
+        json.dump({"ok": False, "reasons": reasons, "error": "unreadable"}, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\n")
+        return 2
     result = {"ok": ok, "reasons": reasons}
     if note:
         result["note"] = note
