@@ -52,7 +52,7 @@ def replay(roster, fallback, policy):
 
     def compute():
         return resolver.resolve(policy, roster["project"], roster["lane"], roster["night_roster"], now,
-                                resolver.parse_exhausted(",".join(exhausted), policy), switches)
+                                resolver.parse_exhausted(",".join(exhausted), policy), switches, inputs.get("burn"))
 
     current = compute()
     actual = current["roles"].get("implement")  # 구현이 지금 돌고 있는 역할

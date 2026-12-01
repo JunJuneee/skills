@@ -13,8 +13,8 @@ DAY = datetime.datetime(2026, 11, 22, 14, 0, tzinfo=resolve.KST)
 NIGHT = datetime.datetime(2026, 11, 22, 23, 30, tzinfo=resolve.KST)
 
 
-def run(project="seoulseeing", lane="M", switch="auto", now=DAY, exhausted=(), switches=0):
-    return resolve.resolve(POLICY, project, lane, switch, now, exhausted, switches)
+def run(project="seoulseeing", lane="M", switch="auto", now=DAY, exhausted=(), switches=0, burn=None):
+    return resolve.resolve(POLICY, project, lane, switch, now, exhausted, switches, burn)
 
 
 def families(result):
@@ -355,3 +355,45 @@ class PreflightTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BurnTest(unittest.TestCase):
+    def test_burn_family_becomes_first_implementer(self):
+        burn = resolve.parse_burn("claude")
+        result = run(burn=burn)  # seoulseeing 기본은 Codex
+        self.assertEqual(families(result), ("claude", ["codex"], "codex"))
+        self.assertTrue(any("토큰 태우기" in n for n in result["notes"]))
+        self.assertEqual(families(run(project="core-ser", burn=resolve.parse_burn("codex")))[0], "codex")
+
+    def test_burn_beats_night_chinese_implementation(self):
+        result = run(now=NIGHT, burn=resolve.parse_burn("claude"))
+        self.assertEqual(result["roles"]["implement"]["family"], "claude")
+        self.assertEqual(result["mode"], "day")
+
+    def test_heavy_tier_and_expiry(self):
+        burn = resolve.parse_burn("codex", "heavy", (DAY + datetime.timedelta(hours=1)).isoformat())
+        self.assertEqual(run(burn=burn)["roles"]["implement"]["model"], "gpt-6.1-sol")
+        expired = run(now=DAY + datetime.timedelta(hours=2), burn=burn)
+        self.assertEqual(expired["roles"]["implement"]["model"], "gpt-6.1-terra")
+        self.assertFalse(any("토큰 태우기" in n for n in expired["notes"]))
+
+    def test_exhausted_burn_family_falls_back(self):
+        result = run(burn=resolve.parse_burn("claude"), exhausted=["claude"])
+        self.assertEqual(result["roles"]["implement"]["family"], "codex")
+
+    def test_parse_and_switch_file(self):
+        self.assertIsNone(resolve.parse_burn("off"))
+        for bad in (("qwen",), ("claude", "light"), ("claude", None, "2026-12-01T10:00")):
+            with self.assertRaises(ValueError):
+                resolve.parse_burn(*bad)
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "burn.env")
+            with open(path, "w") as f:
+                f.write("# 주석\nexport BURN_FAMILY=codex\nBURN_TIER='heavy'\n")
+            policy = resolve.merge(POLICY, {"burn": {"switch_file": path}})
+            self.assertEqual(resolve.read_burn(policy, env={}), {"family": "codex", "tier": "heavy", "until": None})
+            os.remove(path)
+            self.assertIsNone(resolve.read_burn(policy, env={}))
+            self.assertEqual(resolve.read_burn(policy, env={"BURN_FAMILY": "claude"})["family"], "claude")
+

@@ -22,6 +22,24 @@ python3 scripts/preflight.py --project seoulseeing < issue.json
 
 추론 수준은 등급이 정한다. `xhigh`는 무거운 등급에만 쓴다. 지원되지 않는 추론 수준은 넘기지 않는다.
 
+## 토큰 태우기 스위치 (2026-12-01 오너 요청)
+
+구독 사용량이 남은 계열(Claude 또는 Codex)을 일부러 더 쓰고 싶을 때 켠다. `scripts/burn.sh`가 `~/.traycer/burn.env`에 값을 쓰고 `resolve.py`가 읽는다(파일이 없으면 환경변수 `BURN_FAMILY`·`BURN_TIER`·`BURN_UNTIL`).
+
+```
+scripts/burn.sh claude --hours 48        # 이틀 동안 구현을 Claude로
+scripts/burn.sh codex --heavy --until 2026-12-05T23:59+09:00   # 기한까지 Codex 무거운 등급(Sol)으로
+scripts/burn.sh off                      # 끄기
+scripts/burn.sh status
+```
+
+- 켜져 있으면 그 계열이 구현의 첫 후보다. 프로젝트 기본 계열(`primary`)보다, 야간 중국 모델 구현보다 앞선다. 나머지 계열이 다음 후보다.
+- `--heavy`면 S·M 줄 구현도 무거운 등급을 쓴다(L 줄은 원래 무거움). 등급을 올리면 리뷰 2회째 상향은 없다.
+- critique·최종 리뷰는 기존 규칙 그대로 구현과 다른 계열에서 고른다. 그래서 구현을 Claude로 태우면 리뷰는 Codex가 맡는다(야간이면 Qwen·DeepSeek이 먼저).
+- 기한(`BURN_UNTIL`)이 지나면 자동으로 원래 배정으로 돌아간다. 기한이 없으면 끌 때까지 유지한다.
+- 그 계열이 소진되면 평소처럼 다음 계열로 전환한다. 설정은 roster의 `inputs.burn`에 남아 영수증 검사 때 같은 값으로 다시 계산한다.
+- 조율자는 위임마다 resolve를 다시 돌리므로, 진행 중인 이슈도 다음 위임부터 바뀐 설정을 따른다. 이미 돌고 있는 세션을 이 스위치 때문에 멈추지는 않는다.
+
 ## 야간 중국 모델 스위치
 
 스위치는 하나다. `~/.traycer/night-roster.sh on|off|auto|status`가 `~/.traycer/night-roster.env`에 값을 쓰고 `resolve.py`가 그 파일을 읽는다.
