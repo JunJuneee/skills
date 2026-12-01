@@ -186,7 +186,8 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
         out["wait"].append("implement")
         return out
     tier = lane_cfg["implement_tier"]
-    if burning and burn.get("tier") == "heavy" and impl == burn["family"]:
+    # 무거운 등급으로 태우는 중이면, 그 계열이 소진돼 다른 계열로 넘어가도 등급을 낮추지 않는다.
+    if burning and burn.get("tier") == "heavy":
         tier = "heavy"
     out["roles"]["implement"] = role(policy, impl, tier)
     if burning:

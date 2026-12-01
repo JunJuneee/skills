@@ -381,6 +381,45 @@ class BurnTest(unittest.TestCase):
         result = run(burn=resolve.parse_burn("claude"), exhausted=["claude"])
         self.assertEqual(result["roles"]["implement"]["family"], "codex")
 
+    def test_heavy_burn_keeps_tier_after_exhaustion(self):
+        burn = resolve.parse_burn("claude", "heavy")
+        self.assertEqual(run(burn=burn, exhausted=["claude"], switches=1)["roles"]["implement"]["model"], "gpt-6.1-sol")
+
+    def test_preflight_reads_burn(self):
+        import io
+        import json
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            policy_path = os.path.join(d, "policy.json")
+            with open(policy_path, "w") as f:
+                json.dump(resolve.merge(POLICY, {"burn": {"switch_file": os.path.join(d, "none.env")}}), f)
+            out = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(issue()))), mock.patch("sys.stdout", out), \
+                    mock.patch.object(resolve, "LOCAL_OVERRIDE", None), mock.patch.dict(os.environ, {"BURN_FAMILY": "claude"}):
+                preflight.main(["--project", "seoulseeing", "--now", "2026-11-22T14:00", "--night-roster", "off",
+                                "--policy", policy_path])
+            roster = json.loads(out.getvalue())["roster"]
+            self.assertEqual(roster["roles"]["implement"]["family"], "claude")
+            self.assertEqual(roster["inputs"]["burn"]["family"], "claude")
+
+    def test_burn_script_off_and_validation(self):
+        import subprocess
+        import tempfile
+        script = os.path.join(ROOT, "scripts", "burn.sh")
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, BURN_FAMILY="claude")
+            path = os.path.join(home, ".traycer", "burn.env")
+            policy = resolve.merge(POLICY, {"burn": {"switch_file": path}})
+            subprocess.run(["bash", script, "codex", "--hours", "2"], env=env, check=True, capture_output=True)
+            before = open(path).read()
+            for bad in (["--until", "tomorrow"], ["--until", "2026-12-05T23:59"]):
+                done = subprocess.run(["bash", script, "claude"] + bad, env=env, capture_output=True)
+                self.assertNotEqual(done.returncode, 0, bad)
+                self.assertEqual(open(path).read(), before, bad)
+            subprocess.run(["bash", script, "off"], env=env, check=True, capture_output=True)
+            self.assertIsNone(resolve.read_burn(policy, env={"BURN_FAMILY": "claude"}))
+
     def test_parse_and_switch_file(self):
         self.assertIsNone(resolve.parse_burn("off"))
         for bad in (("qwen",), ("claude", "light"), ("claude", None, "2026-12-01T10:00")):
