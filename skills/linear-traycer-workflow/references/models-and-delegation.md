@@ -16,8 +16,8 @@ python3 scripts/preflight.py --project seoulseeing < issue.json
 
 1. **구현 계열:** 프로젝트의 기본 계열(`projects.<이름>.primary`)이 먼저고 나머지 계열(Claude ↔ Codex)이 다음이다. 야간 중국 모델 조건이 맞으면 Qwen이 맨 앞에 온다. 소진되지 않은 첫 계열을 쓴다.
 2. **등급:** 가벼움·표준·무거움 세 등급이다. S·M 구현은 표준, L 구현은 무거움이다. 계열을 바꿔도 등급은 유지하며 낮추지 않는다.
-3. **계획 critique:** 구현 계열과 다른 계열에서 고른다. 주간 구성은 Claude·Codex가 먼저고 중국 모델이 허용돼 있으면 DeepSeek·Qwen이 그다음이다. 야간 중국 모델 구성은 DeepSeek·Qwen이 먼저다. L 줄은 중국 모델을 후보에서 뺀다.
-4. **최종 리뷰:** 구현 계열과 다른 계열에서 고른다. 중국 모델을 쓸 수 있으면 Qwen, DeepSeek 순이고 구현이 Qwen이면 DeepSeek이 먼저다. 그다음은 Claude·Codex의 무거운 등급이다. 최종 리뷰는 L 줄에서도 중국 모델을 쓸 수 있다.
+3. **계획 critique:** 구현 계열과 다른 계열에서 고른다. 주간에는 Claude·Codex만 쓴다. 야간 중국 모델 구성에서는 DeepSeek·Qwen이 먼저다. L 줄은 중국 모델을 후보에서 뺀다.
+4. **최종 리뷰:** 구현 계열과 다른 계열에서 고른다. 야간 구간(또는 스위치 `on`)에는 Qwen, DeepSeek 순이고 구현이 Qwen이면 DeepSeek이 먼저다. 그다음은 Claude·Codex의 무거운 등급이다. 주간에는 Claude·Codex만 쓰므로, 한 계열이 소진되면 같은 계열의 무거운 등급으로 내려가거나(S·M) 대기한다(L). 야간 최종 리뷰는 L 줄에서도 중국 모델을 쓸 수 있다.
 5. **조율자:** 야간에도 주간 계열의 표준 등급을 유지한다.
 
 추론 수준은 등급이 정한다. `xhigh`는 무거운 등급에만 쓴다. 지원되지 않는 추론 수준은 넘기지 않는다.
@@ -28,12 +28,17 @@ python3 scripts/preflight.py --project seoulseeing < issue.json
 
 | 값 | 구현·테스트·critique | 최종 리뷰 |
 | --- | --- | --- |
-| `auto` | 23:00~09:00 KST에만 Qwen·DeepSeek | Qwen 우선(구현이 Qwen이면 DeepSeek) |
+| `auto` | 야간 구간에만 Qwen·DeepSeek | 야간 구간에만 Qwen 우선(구현이 Qwen이면 DeepSeek). 구간 밖은 Claude·Codex만 |
 | `on` | 시각과 무관하게 Qwen·DeepSeek | Qwen 우선(구현이 Qwen이면 DeepSeek) |
 | `off` | 주간 계열만 | Claude·Codex만. 어느 역할에도 중국 모델을 쓰지 않는다 |
 
 - 스위치 파일은 `NIGHT_ROSTER=값` 한 줄(앞의 `export`, 따옴표 허용)로 읽는다. 주석은 무시하고 여러 줄이면 마지막 유효한 줄을 쓴다.
 - 야간 시간은 Qwen·DeepSeek 할인 구간(UTC+8 22:00~08:00)과 같다. 위임 시점의 시각으로 판정하고, 시각을 알 수 없으면 주간으로 본다.
+- **야간 구간이 끝날 때(2026-12-01 오너 결정, 중국 모델은 정한 시간에만):** 야간에 시작한 실행도 구간이 끝나면 중국 모델을 계속 쓰지 않는다.
+  - 조율자는 역할을 새로 위임할 때마다(critique·구현 재개·리뷰 회차·수정) `resolve.py`를 다시 돌려 그때의 배정을 쓴다. 야간에 받은 배정을 실행 끝까지 들고 가지 않는다.
+  - 구간이 끝난 시각에 아직 돌고 있는 Qwen·DeepSeek 세션은 '사용량 소진과 계열 전환'의 '실행 도중'과 같은 절차로 교체한다. 세션을 멈추고 커밋·미커밋 변경을 보존한 뒤, 인계 파일을 만들어 주간 배정 세션에 넘긴다. 이 계산에는 그때까지의 `--exhausted`와 `--switches`를 그대로 넣고, 중국 모델 계열을 새로 소진 목록에 더하지 않는다. 시각이 주간이면 resolve가 중국 모델을 고르지 않는다. 이미 리뷰 2회째 상향을 했으면 주간 배정에서도 상향 대상이 있어야 하고, 없으면 대기로 기록한다.
+  - 계약의 `fallback`에는 바꾼 역할마다 `{role, from, to, reason: "night_window_end", at}`을 남긴다. `at`은 교체한 시각(야간 구간 밖)이고 `from`은 중국 모델, `to`는 Claude·Codex다. 같은 시각에 구현·리뷰를 함께 바꿨으면 줄을 나눠 남기며 순서는 상관없다. 이 전환은 사용량 소진이 아니므로 `fallback.max_switches_per_issue`에 세지 않는다. 스위치가 `on`이면 구간 종료가 없으므로 이 사유를 쓰지 않는다.
+  - 구현 계열이 바뀌었으면 '전환 뒤 독립성' 규칙대로 리뷰어를 다시 계산한다.
 - **L 줄의 구현·테스트·critique는 스위치와 무관하게 중국 모델을 쓰지 않는다.** 최종 리뷰만 예외다. 복구하기 어려운 변경을 할인 모델에 맡기지 않기 위해서다.
 - 프로젝트별로 막으려면 정책의 `projects.<이름>.cn_allowed`를 `false`로 둔다.
 - Qwen·DeepSeek 세션은 모두 Qwen Code 하네스로 만든다.

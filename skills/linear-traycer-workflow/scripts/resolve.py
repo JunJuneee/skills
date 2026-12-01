@@ -98,8 +98,9 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0):
     proj = policy["projects"].get(project, policy["default_project"])
     lane_cfg = policy["lanes"][lane]
     night = is_night(policy, now)
-    cn_any = proj["cn_allowed"] and switch != "off"
-    cn_impl = cn_any and lane_cfg["cn_implement"] and (switch == "on" or night)
+    # 중국 모델은 야간 구간(또는 스위치 on)에만 쓴다. 역할(구현·critique·리뷰)과 상관없이 같다.
+    cn_any = proj["cn_allowed"] and switch != "off" and (switch == "on" or night)
+    cn_impl = cn_any and lane_cfg["cn_implement"]
     primary = proj["primary"]
     other = "claude" if primary == "codex" else "codex"
 

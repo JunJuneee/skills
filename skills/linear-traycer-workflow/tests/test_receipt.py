@@ -133,7 +133,8 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(r, done(after, implement=opus, review={"rounds": 3}, fallback=[up, out, again]))[0])
 
     def test_escalation_then_usage_in_the_same_family(self):
-        day, moved = roster(), roster(exhausted=["codex"])
+        # 낮에는 중국 리뷰어가 없어 상향할 곳이 없으므로, 리뷰어가 DeepSeek인 야간 구성으로 본다.
+        day, moved = roster(now=NIGHT, exhausted=["qwen"]), roster(now=NIGHT, exhausted=["qwen", "codex"])
         up = {"role": "implement", "from": "codex", "to": "codex", "reason": "escalation"}
         out = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
         target = moved["escalation"]
@@ -145,9 +146,64 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(day, done(moved, implement={"family": target["family"], "model": target["model"]},
                                               fallback=[out]))[0])
 
+    def test_night_window_end_switches_to_day_roster(self):
+        morning = NIGHT + datetime.timedelta(hours=11)  # 다음 날 10:30, 야간 구간 밖
+        r = roster(now=NIGHT)  # 구현 Qwen, 리뷰 DeepSeek
+        day = roster(now=morning)  # 구현 Codex, 리뷰 Claude
+        entry = {"role": "implement", "from": "qwen", "to": "codex", "reason": "night_window_end",
+                 "at": morning.isoformat()}
+        self.assertEqual(self.check(r, done(day, fallback=[entry]))[:2], (True, []))
+        # 전환 횟수에 세지 않는다: 상한까지 소진 전환을 쓴 뒤에도 할 수 있다.
+        self.assertEqual(r["inputs"]["switches"], 0)
+        # 아직 야간인 시각, 시각 없음, 중국 모델이 아닌 계열은 받지 않는다.
+        for bad in ({"at": (NIGHT + datetime.timedelta(minutes=30)).isoformat()}, {"at": None},
+                    {"at": DAY.isoformat()}, {"from": "codex"}):
+            self.assertFalse(self.check(r, done(day, fallback=[dict(entry, **bad)]))[0], bad)
+        # 주간 배정으로 바꾸지 않고 중국 리뷰어를 그대로 쓰면 안 된다.
+        self.assertFalse(self.check(r, done(r, fallback=[entry]))[0])
+
+    def test_night_window_end_edge_cases(self):
+        morning = NIGHT + datetime.timedelta(hours=11)
+        nwe = lambda role, a, b, at=morning: {"role": role, "from": a, "to": b, "reason": "night_window_end",
+                                              "at": at.isoformat()}
+        # 기존 소진(Codex)은 유지한다: 주간 구현은 Codex가 아니라 Claude다.
+        r = roster(now=NIGHT, exhausted=["codex"])
+        day = roster(now=morning, exhausted=["codex"])
+        self.assertTrue(self.check(r, done(day, fallback=[nwe("implement", "qwen", "claude")]))[0])
+        self.assertFalse(self.check(r, done(day, fallback=[nwe("implement", "qwen", "codex")]))[0])
+        # 같은 시각에 구현·리뷰를 함께 바꾸면 기록 순서와 상관없이 통과한다.
+        r, day = roster(now=NIGHT), roster(now=morning)
+        both = [nwe("implement", "qwen", "codex"), nwe("reviewer", "deepseek", "claude")]
+        for order in (both, both[::-1]):
+            self.assertEqual(self.check(r, done(day, fallback=order))[:2], (True, []), order)
+        # 앞선 야간 종료가 없거나 바꾸기 전 배정과 from이 다르면 받지 않는다.
+        plain = roster(now=DAY)
+        self.assertFalse(self.check(plain, done(plain, fallback=[nwe("implement", "qwen", "codex", DAY)]))[0])
+        wrong = [nwe("implement", "qwen", "codex"), nwe("reviewer", "qwen", "claude")]  # 원래 리뷰어는 DeepSeek
+        self.assertFalse(self.check(r, done(day, fallback=wrong))[0])
+        # 야간 중이거나 스위치 on이거나 중국→중국이면 받지 않는다.
+        high = roster(lane="L", now=NIGHT)
+        self.assertFalse(self.check(high, done(high, fallback=[
+            nwe("reviewer", "qwen", "qwen", NIGHT + datetime.timedelta(minutes=10))]))[0])
+        on = roster(switch="on", now=NIGHT)
+        self.assertFalse(self.check(on, done(roster(switch="on", now=morning),
+                                             fallback=[nwe("implement", "qwen", "codex")]))[0])
+        # 전환 상한까지 쓴 실행도 야간 종료 전환은 할 수 있다.
+        capped = resolve.resolve(POLICY, "seoulseeing", "M", "auto", NIGHT, [], 2)
+        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", morning, [], 2)
+        self.assertTrue(self.check(capped, done(after, fallback=[nwe("implement", "qwen", "codex")]))[0])
+        # 이미 올린 구현이 주간 배정에서 같은 계열 리뷰어를 만나면 유지할 수 없다.
+        night = roster(now=NIGHT, exhausted=["qwen", "codex"])  # 구현 Claude Sonnet, 리뷰 DeepSeek
+        up = night["escalation"]
+        rc = done(roster(now=morning, exhausted=["qwen", "codex"]),
+                  implement={"family": up["family"], "model": up["model"]}, review={"rounds": 2},
+                  fallback=[{"role": "implement", "from": "claude", "to": "claude", "reason": "escalation"},
+                            nwe("reviewer", "deepseek", "claude")])
+        self.assertFalse(self.check(night, rc)[0])
+
     def test_reviewer_fallback(self):
-        r = roster()  # 리뷰어 Qwen
-        after = roster(exhausted=["qwen"])
+        r = roster(lane="L", now=NIGHT)  # 구현 Codex, 리뷰어 Qwen
+        after = roster(lane="L", now=NIGHT, exhausted=["qwen"])
         self.assertEqual(after["roles"]["reviewer"]["family"], "deepseek")
         entry = {"role": "reviewer", "from": "qwen", "to": "deepseek", "reason": "usage"}
         self.assertEqual(self.check(r, done(after, fallback=[entry]))[:2], (True, []))
@@ -324,7 +380,7 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(high, done(high, review={"alias_only": True}))[0])
         # 진행 중에 L로 올라간 실행도 마찬가지다.
         self.assertFalse(self.check(r, done(r, lane="L", review=alias))[0])
-        qwen = roster()
+        qwen = roster(now=NIGHT)
         self.assertFalse(self.check(qwen, done(qwen, review=alias))[0])
 
     def test_lane_cannot_go_down_and_fields_are_required(self):
