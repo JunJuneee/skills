@@ -86,11 +86,14 @@ def replay(roster, fallback, policy):
             # 바뀌기 전 배정(from)은 그때 실제로 돌던 세션이므로 시각만으로 바꾸지 않는다.
             now = parse_at(entry.get("at"), now, index)
         if reason == "escalation":
-            up = compute().get("escalation") if entry.get("at") is not None else current.get("escalation")
+            fresh = compute() if entry.get("at") is not None else current
+            up = fresh.get("escalation")
             if role != "implement" or escalated or not up:
                 raise Mismatch("fallback %d번: 이 시점에는 구현을 올릴 수 없음" % index)
             if source != actual["family"] or target != up["family"]:
                 raise Mismatch("fallback %d번: 상향은 %s → %s 여야 함" % (index, actual["family"], up["family"]))
+            # 검사를 통과한 뒤에야 그 시각의 배정으로 바꾼다. 상향 뒤 리뷰는 새 위임이므로 그때의 리뷰어를 쓴다.
+            current = fresh
             actual, escalated = up, True
             continue
 
