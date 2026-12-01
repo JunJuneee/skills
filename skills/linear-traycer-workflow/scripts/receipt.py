@@ -78,25 +78,36 @@ def replay(roster, fallback, policy):
             continue
 
         if reason == "night_window_end":
+            # 야간 구간이 끝나 중국 모델 역할을 주간 배정으로 바꾼 기록. 소진 목록·전환 횟수는 그대로 두고
+            # at 시각으로 전체 배정을 다시 계산한다. 같은 시점에 여러 역할을 바꿨으면 역할마다 한 줄씩 남길 수 있다.
             try:
                 at = datetime.datetime.fromisoformat(entry.get("at"))
             except (TypeError, ValueError):
                 raise Mismatch("fallback %d번: 야간 종료 전환에 at 시각이 없거나 올바르지 않음" % index)
             if at.tzinfo is None or at < now:
                 raise Mismatch("fallback %d번: at 시각이 시간대가 없거나 앞선 계산보다 이름" % index)
-            if not policy["families"][source].get("cn"):
-                raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서만 함" % index)
-            if (actual["family"] if role == "implement" else family_of(current, role)) != source:
+            if roster["night_roster"] != "auto" or resolver.is_night(policy, at):
+                raise Mismatch("fallback %d번: at 시각에 중국 모델 구간이 끝나지 않음(스위치 %s)" % (index, roster["night_roster"]))
+            if not policy["families"][source].get("cn") or policy["families"][target].get("cn"):
+                raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서 비중국 모델로만 함" % index)
+            held = actual["family"] if role == "implement" else family_of(current, role)
+            if held == target and now == at:
+                continue  # 같은 시점의 앞선 야간 종료 기록이 이미 이 역할을 바꿨다
+            if held != source:
                 raise Mismatch("fallback %d번: 그 시점의 %s 배정은 %s가 아님" % (index, role, source))
             now = at
             current = compute()
-            if current["mode"] != "day" and roster["night_roster"] != "off":
-                raise Mismatch("fallback %d번: at 시각이 아직 야간 구간임" % index)
-            if role == "implement":
-                actual = current.get("escalation") if escalated else current["roles"].get("implement")
-                if not actual or actual["family"] != target:
-                    raise Mismatch("fallback %d번: 다시 계산한 implement 배정은 %s가 아님" % (index, target))
-            elif family_of(current, role) != target:
+            if escalated:
+                # 이미 올린 구현은 주간 배정에서도 상향이 가능해야 유지된다(같은 계열 리뷰어면 구현을 올릴 수 없음).
+                up = current.get("escalation")
+                if not up or (role != "implement" and up["family"] != actual["family"]):
+                    raise Mismatch("fallback %d번: 올린 구현을 주간 배정에서 유지할 수 없음" % index)
+                actual = up
+            else:
+                actual = current["roles"].get("implement")
+            if not actual:
+                raise Mismatch("fallback %d번: 주간 배정에 구현이 없어 대기해야 함" % index)
+            if (actual["family"] if role == "implement" else family_of(current, role)) != target:
                 raise Mismatch("fallback %d번: 다시 계산한 %s 배정은 %s가 아님" % (index, role, target))
             continue
 
