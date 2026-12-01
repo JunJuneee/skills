@@ -220,6 +220,13 @@ class ReceiptTest(unittest.TestCase):
         usage = {"role": "implement", "from": "claude", "to": "qwen", "reason": "usage", "at": later.isoformat()}
         self.assertEqual(after["roles"]["implement"]["family"], "qwen")
         self.assertEqual(self.check(r, done(after, fallback=[usage]))[:2], (True, []))
+        # 기한 뒤 리뷰어만 소진되면, 그때 돌던 리뷰어(from)는 시작 배정 그대로 본다.
+        codex = resolve.parse_burn("codex", None, (start + datetime.timedelta(minutes=30)).isoformat())
+        r2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, codex)  # Codex 구현, Qwen 리뷰
+        after2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, ["qwen"], 0, codex)
+        self.assertEqual((after2["roles"]["implement"]["family"], after2["roles"]["reviewer"]["family"]), ("codex", "deepseek"))
+        rev = {"role": "reviewer", "from": "qwen", "to": "deepseek", "reason": "usage", "at": later.isoformat()}
+        self.assertEqual(self.check(r2, done(after2, fallback=[rev]))[:2], (True, []))
         # 기한이 지나 배정이 바뀐 것은 burn_end로 남긴다. 기한 전 시각이면 받지 않는다.
         plain = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, [], 0, burn)
         end = {"role": "implement", "from": "claude", "to": "qwen", "reason": "burn_end", "at": later.isoformat()}

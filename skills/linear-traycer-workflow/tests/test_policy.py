@@ -402,11 +402,13 @@ class BurnTest(unittest.TestCase):
             path = os.path.join(home, ".traycer", "burn.env")
             policy = resolve.merge(POLICY, {"burn": {"switch_file": path}})
             subprocess.run(["bash", script, "codex", "--hours", "2"], env=env, check=True, capture_output=True)
-            before = open(path).read()
+            with open(path) as f:
+                before = f.read()
             for bad in (["--until", "tomorrow"], ["--until", "2026-12-05T23:59"]):
                 done = subprocess.run(["bash", script, "claude"] + bad, env=env, capture_output=True)
                 self.assertNotEqual(done.returncode, 0, bad)
-                self.assertEqual(open(path).read(), before, bad)
+                with open(path) as f:
+                    self.assertEqual(f.read(), before, bad)
             subprocess.run(["bash", script, "off"], env=env, check=True, capture_output=True)
             self.assertIsNone(resolve.read_burn(policy, env={"BURN_FAMILY": "claude"}))
 
