@@ -217,7 +217,11 @@ def main(argv=None):
         if now.tzinfo is None:
             now = now.replace(tzinfo=resolver.KST)
         switch = args.night_roster or resolver.read_switch(policy)
-        roster = resolver.resolve(policy, args.project, lane, switch, now, exhausted, args.switches)
+        try:
+            burn = resolver.read_burn(policy)
+        except ValueError as exc:
+            p.error(str(exc))
+        roster = resolver.resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
         result["roster"] = roster
         # 영수증을 발송 때의 정책으로 대조할 수 있게 병합된 정책을 함께 돌려준다.
         result["policy"] = policy
