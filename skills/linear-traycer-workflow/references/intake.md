@@ -79,11 +79,12 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
             "round_heads": ["<1회째 리뷰가 본 40자리 head SHA>", "<2회째 head SHA>"]}}
 ```
 
-`review.round_heads`는 회차마다 리뷰가 판정한 PR head SHA(40자리)를 순서대로 적은 목록이다. 길이는 `rounds`와 같고, 완료 영수증이면 마지막 항목이 `head_sha`와 같다. 원장은 이 목록으로 2회째 리뷰 뒤 구현이 바뀌었는지 본다. 3회째 이후 head가 모두 2회째와 같으면(코드 변경 없이 판정·결정을 기다렸다가 다시 확인한 리뷰) 상향을 요구하지 않는다. 목록이 없거나 형식이 틀리면 바뀐 것으로 보고 상향 기록을 요구하며, 형식 오류는 그 자체로 거부 사유다 (JAY-719, 2026-12-01).
+`review.round_heads`는 회차마다 리뷰가 판정한 PR head SHA(40자리)를 순서대로 적은 목록이다. 길이는 `rounds`와 같고, 완료 영수증이면 마지막 항목이 `head_sha`와 같다. 차단 영수증의 `head_sha`는 마지막 리뷰 뒤에 올린 head일 수 있다. 이것도 2회째 뒤 변경으로 센다. 원장은 이 목록으로 2회째 리뷰 뒤 구현이 바뀌었는지 본다. 3회째 이후 head가 모두 2회째와 같으면(코드 변경 없이 판정·결정을 기다렸다가 다시 확인한 리뷰) 상향을 요구하지 않는다. 목록이 없거나 형식이 틀리면 바뀐 것으로 보고 상향 기록을 요구하며, 형식 오류는 그 자체로 거부 사유다 (JAY-719, 2026-12-01).
 
 재개 실행(`agent-resume`)은 같은 PR의 앞 실행을 잇는다.
 
-- `rounds`와 `round_heads`는 PR 전체 누적이다. 앞 실행 영수증의 값을 이어 적는다. 그래서 차단·취소 영수증에도 `round_heads`를 남긴다.
+- `rounds`와 `round_heads`는 같은 PR에서 이어 센다. 앞 실행 영수증의 값을 이어 적는다. 그래서 차단·취소 영수증에도 `round_heads`를 남긴다. 앞 영수증에 `round_heads`가 없으면 PR에 게시된 회차별 리뷰(각 회차는 실제 SHA를 적어 게시한다)에서 채운다. 채울 수 없으면 적지 않는다. 그러면 3회째 이후 상향 기록이 필요하다.
+- 예외: 앞 실행이 리뷰 상한(`blocked_kind: "review_limit"`)으로 끝났고 오너가 재개를 지시했으면(병합기 `owner-resume`, 이슈의 승인 댓글) 그 지시가 새 상한을 준 것이다. 이번 실행은 `rounds`와 `round_heads`를 1회째부터 다시 센다. 원장은 실행마다 받은 배정의 `limits.review_rounds`로 대조하기 때문이다. 오너 지시 없이 재개된 실행(운영자 `agent-resume`, 기준 브랜치 실패 뒤 재개 등)은 이어 센다.
 - 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 앞 실행의 전환은 이번 배정과 무관하다.
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
