@@ -162,4 +162,28 @@ class ResolverPinTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
         self.assertEqual(code, 2)
+        self.assertNotIn('error', json.loads(out.getvalue()))  # git ran, blob absent
+        out = io.StringIO()
+        with patch.object(base.receipt.subprocess, 'check_output', side_effect=FileNotFoundError), contextlib.redirect_stdout(out):
+            code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
+        self.assertEqual(code, 2)
         self.assertEqual(json.loads(out.getvalue())['error'], 'unverifiable')
+        out = io.StringIO()
+        with patch.object(base.receipt.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(128, 'git')), contextlib.redirect_stdout(out):
+            code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())['error'], 'unverifiable')
+
+
+@unittest.skipUnless(shutil.which('git'), 'git unavailable')
+class LegacyObjectHistoryTest(unittest.TestCase):
+    def test_legacy_blobs_are_resolver_history(self):
+        root = Path(base.ROOT) / 'scripts'
+        for _, blob in base.receipt.LEGACY_RESOLVERS:
+            with self.subTest(blob=blob):
+                exists = subprocess.run(['git', '-C', str(root), 'cat-file', '-e', blob], capture_output=True)
+                if exists.returncode:
+                    self.skipTest('legacy blob not available locally: ' + blob)
+                result = subprocess.check_output(['git', '-C', str(root), 'log', '--all', '--format=%H',
+                                                  '--find-object=' + blob, '--', '*resolve.py'], text=True)
+                self.assertTrue(result.strip(), 'blob not found in resolve.py history: ' + blob)
