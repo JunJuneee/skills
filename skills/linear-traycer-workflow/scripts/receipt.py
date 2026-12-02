@@ -96,6 +96,7 @@ def replay(roster, fallback, policy):
     "usage"이면 사용량 소진 전환이고, "night_window_end"이면 야간 구간이 끝나 중국 모델에서 주간 배정으로
     바꾼 것이다(기록의 at 시각으로 다시 계산하며 전환 횟수에 세지 않는다).
     기록이 그 시점의 실제 배정과 맞지 않으면 Mismatch다.
+    발송 때 계약에 없던 at 재계산은 소급하지 않으며 inputs.burn 키 유무로 판별한다.
     """
     mod = resolver_for(roster)
     inputs = roster["inputs"]
@@ -127,12 +128,13 @@ def replay(roster, fallback, policy):
         if not actual:
             raise Mismatch("fallback %d번: 구현을 배정할 수 없는 상태(대기)에서 이어진 기록" % index)
 
-        if reason in ("usage", "escalation") and entry.get("at") is not None:
+        timed_change = "burn" in inputs and entry.get("at") is not None
+        if reason in ("usage", "escalation") and timed_change:
             # 기록 시각이 있으면 바뀐 뒤 배정(to)만 그 시각으로 계산한다(그사이 태우기 기한이나 야간 구간이 바뀌었을 수 있다).
             # 바뀌기 전 배정(from)은 그때 실제로 돌던 세션이므로 시각만으로 바꾸지 않는다.
             now = parse_at(entry.get("at"), now, index)
         if reason == "escalation":
-            fresh = compute() if entry.get("at") is not None else current
+            fresh = compute() if timed_change else current
             up = fresh.get("escalation")
             if role != "implement" or escalated or not up:
                 raise Mismatch("fallback %d번: 이 시점에는 구현을 올릴 수 없음" % index)
