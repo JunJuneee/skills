@@ -1,6 +1,9 @@
 import copy
 import datetime
 import importlib.util
+import json
+import io
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +29,10 @@ class ResolverPinTest(unittest.TestCase):
         old = old.replace('switches=0, burn=None):\n    exhausted', 'switches=0):\n    burn = None\n    exhausted')
         old = old.replace(', "burn": burn}', '}')
         old = old.replace('out["roles"]["reviewer"] = role(policy, pick[0], pick[1])', 'out["roles"]["reviewer"] = role(policy, pick[0], pick[1]); out["roles"]["reviewer"]["model"] = "old-model"')
+        self.assertNotIn('"resolver": CODE_ID', old)
+        self.assertNotIn('switches=0, burn=None):', old)
+        self.assertNotIn(', "burn": burn}', old)
+        self.assertIn('"old-model"', old)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
         self.git('config', 'user.name', 'Test')
@@ -36,6 +43,9 @@ class ResolverPinTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('old_resolver_test', self.path)
         self.old = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.old)
+        stamped_source = old.replace('        "project": project,', '        "resolver": CODE_ID,\n        "project": project,')
+        self.path.write_text(stamped_source)
+        self.stamped_blob = self.git('hash-object', '-w', 'scripts/resolve.py').strip()
         self.path.write_text(source)
         self.git('add', '.')
         self.commit('v2', '2026-02-01T00:00:00+00:00')
@@ -43,6 +53,12 @@ class ResolverPinTest(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         base.receipt._RESOLVERS.clear()
+        self.addCleanup(base.receipt._RESOLVERS.clear)
+        table = [('2026-01-01T00:00:00+00:00', self.blob),
+                 ('2026-02-01T00:00:00+00:00', base.resolve.CODE_ID)]
+        self.table_patch = patch.object(base.receipt, 'LEGACY_RESOLVERS', table)
+        self.table_patch.start()
+        self.addCleanup(self.table_patch.stop)
         self.now = datetime.datetime.fromisoformat('2026-01-15T00:00:00+00:00')
         self.roster = self.old.resolve(base.POLICY, 'seoulseeing', 'M', 'off', self.now, (), 0)
         self.roster_no_burn = copy.deepcopy(self.roster)
@@ -59,7 +75,7 @@ class ResolverPinTest(unittest.TestCase):
 
     def test_stamped_and_unstamped_replay(self):
         stamped = copy.deepcopy(self.roster_no_burn)
-        stamped['resolver'] = self.blob
+        stamped['resolver'] = self.stamped_blob
         # Load the actual receipt module as factory-eval does.
         spec = importlib.util.spec_from_file_location('receipt_direct_test', Path(base.ROOT) / 'scripts' / 'receipt.py')
         direct = importlib.util.module_from_spec(spec)
@@ -87,3 +103,63 @@ class ResolverPinTest(unittest.TestCase):
         self.assertEqual(base.receipt.skip_kind(str(error.exception)), 'unverifiable')
         self.assertIsNone(base.receipt.blocked_escalation_skip({'roster': bad}, {'blocked_kind': 'review_limit', 'review': {'rounds': 2}, 'fallback': [{}]}, base.POLICY))
         self.assertIn('기록', base.receipt.blocked_escalation_skip({'roster': bad}, {'blocked_kind': 'review_limit'}, base.POLICY))
+
+    def test_historical_fallback_and_digest(self):
+        r = copy.deepcopy(self.roster)
+        self.assertIs(base.receipt.dispatch_policy({'policy': base.POLICY}, r, base.POLICY), base.POLICY)
+        module = base.receipt.resolver_for(r)
+        with patch.object(module, 'policy_digest', return_value='historical'):
+            custom = copy.deepcopy(r)
+            custom['policy_digest'] = 'historical'
+            self.assertIs(base.receipt.dispatch_policy({'policy': base.POLICY}, custom, base.POLICY), base.POLICY)
+        up = r['escalation']
+        entry = {'role': 'implement', 'from': r['roles']['implement']['family'],
+                 'to': up['family'], 'reason': 'escalation'}
+        self.assertTrue(base.receipt.replay(r, [entry], base.POLICY)[2])
+        target = module.resolve(base.POLICY, r['project'], r['lane'], r['night_roster'], self.now, ['codex'], 1)
+        usage = {'role': 'implement', 'from': 'codex', 'to': target['roles']['implement']['family'], 'reason': 'usage'}
+        self.assertEqual(base.receipt.replay(r, [usage], base.POLICY)[0], target)
+
+    def test_failure_modes(self):
+        r = copy.deepcopy(self.roster)
+        for timestamp in ('2025-12-31T23:59:59+00:00', '2026-01-15T00:00:00'):
+            r['inputs']['now'] = timestamp
+            with self.assertRaisesRegex(base.receipt.Mismatch, r'대조 불가\(원장 버전 unknown\)'):
+                base.receipt.resolver_for(r)
+        r = copy.deepcopy(self.roster)
+        with patch.object(base.receipt.subprocess, 'check_output', side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(base.receipt.Mismatch, '대조 불가'):
+                base.receipt.resolver_for(r)
+        mod = base.receipt.resolver_for(r)
+        with patch.object(mod, 'resolve', side_effect=SystemExit):
+            with self.assertRaisesRegex(base.receipt.Mismatch, 'SystemExit'):
+                base.receipt.replay(r, [], base.POLICY)
+        with patch.object(mod, 'policy_digest', side_effect=ValueError):
+            with self.assertRaisesRegex(base.receipt.Mismatch, 'ValueError'):
+                base.receipt.dispatch_policy({}, r, base.POLICY)
+        stamped = copy.deepcopy(r)
+        stamped['resolver'] = self.stamped_blob
+        stamped['roles']['reviewer']['model'] = 'tampered'
+        with self.assertRaisesRegex(base.receipt.Mismatch, '재현 실패'):
+            base.receipt.replay(stamped, [], base.POLICY)
+
+    def test_exec_failure_and_missing_resolve(self):
+        for source in (b'raise SystemExit(3)', b'resolve = None'):
+            path = self.scripts / 'bad.py'
+            path.write_bytes(source)
+            blob = self.git('hash-object', '-w', 'scripts/bad.py').strip()
+            with self.assertRaisesRegex(base.receipt.Mismatch, '대조 불가'):
+                base.receipt.resolver_for({'resolver': blob})
+
+    def test_validate_cli_unverifiable(self):
+        r = copy.deepcopy(self.roster)
+        r['resolver'] = 'f' * 40
+        manifest = self.root / 'manifest.json'
+        receipt = self.root / 'receipt.json'
+        manifest.write_text(json.dumps({'roster': r, 'policy': base.POLICY}))
+        receipt.write_text(json.dumps(base.done(r)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())['error'], 'unverifiable')
