@@ -74,9 +74,8 @@ def policy_digest(policy):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-
 def snapshot_dir():
-    return os.environ.get("TRAYCER_POLICY_SNAPSHOTS", os.path.expanduser("~/.traycer/policy-snapshots"))
+    return os.environ.get("TRAYCER_POLICY_SNAPSHOTS") or os.path.expanduser("~/.traycer/policy-snapshots")
 
 
 def save_snapshot(policy):
@@ -86,12 +85,19 @@ def save_snapshot(policy):
     temporary = None
     try:
         os.makedirs(directory, exist_ok=True)
-        if not os.path.exists(path):
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as f:
-                temporary = f.name
-                json.dump(policy, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            os.replace(temporary, path)
-            temporary = None
+        try:
+            with open(path, encoding="utf-8") as existing:
+                if policy_digest(json.load(existing)) == digest:
+                    return digest
+        except (OSError, ValueError, TypeError):
+            pass
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as f:
+            temporary = f.name
+            json.dump(policy, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+        temporary = None
         return digest
     except OSError:
         return None
@@ -101,6 +107,7 @@ def save_snapshot(policy):
                 os.unlink(temporary)
             except OSError:
                 pass
+
 
 def read_switch(policy, env=None):
     """NIGHT_ROSTER 값(auto|on|off). 파일이 우선이고, 없으면 환경변수, 그것도 없으면 auto."""
@@ -343,7 +350,7 @@ def main(argv=None):
     except ValueError as exc:
         p.error(str(exc))
     result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
-    if save_snapshot(policy) is None:
+    if args.policy is None and save_snapshot(policy) is None:
         result["notes"].append("정책 스냅숏을 남기지 못함: " + snapshot_dir())
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")

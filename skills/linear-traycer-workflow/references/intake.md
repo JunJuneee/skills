@@ -87,7 +87,7 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 - 예외: 앞 실행이 리뷰 상한(`blocked_kind: "review_limit"`)으로 끝났고 오너가 재개를 지시했으면(병합기 `owner-resume`, 이슈의 승인 댓글) 그 지시가 새 상한을 준 것이다. 이번 실행은 `rounds`와 `round_heads`를 1회째부터 다시 센다. 원장은 실행마다 받은 배정의 `limits.review_rounds`로 대조하기 때문이다. 상향 상태도 새로 시작한다. 구현은 새 배정의 `roles.implement`로 하고, 앞 실행의 상향을 다시 적지 않는다. 이번 실행에서 다시 2회째 지적을 고치게 되면 그때 상향한다. 아래 상향 재기록은 이어 세는 재개에만 해당한다. 오너 지시 없이 재개된 실행(운영자 `agent-resume`, 기준 브랜치 실패 뒤 재개 등)은 이어 센다.
 - 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 앞 실행의 전환은 이번 배정과 무관하다.
 
-`fallback`의 선택 필드 `policy_digest`는 그 기록의 `to`를 계산한 정책 지문이다. 정책 변경으로 배정이 바뀌면 `reason: "policy_change"`와 `at`, `policy_digest`를 기록한다.
+`fallback`의 선택 필드 `policy_digest`는 그 기록의 `to`를 계산한 정책 지문이다. 소진·야간 종료·태우기 종료가 아닐 때 정책 변경으로 배정이 바뀌면 `reason: "policy_change"`와 `at`, `policy_digest`를 기록하며 전환 횟수에 세지 않는다.
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
 
