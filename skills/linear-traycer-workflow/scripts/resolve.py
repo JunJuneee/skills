@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 def git_blob_id(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
@@ -71,6 +72,41 @@ def policy_digest(policy):
     """병합된 정책의 지문. 발송 때와 같은 정책으로 대조하는지 확인하는 데 쓴다."""
     text = json.dumps(policy, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def snapshot_dir():
+    return os.environ.get("TRAYCER_POLICY_SNAPSHOTS") or os.path.expanduser("~/.traycer/policy-snapshots")
+
+
+def save_snapshot(policy):
+    digest = policy_digest(policy)
+    directory = snapshot_dir()
+    path = os.path.join(directory, digest + ".json")
+    temporary = None
+    try:
+        os.makedirs(directory, exist_ok=True)
+        try:
+            with open(path, encoding="utf-8") as existing:
+                if policy_digest(json.load(existing)) == digest:
+                    return digest
+        except (OSError, ValueError, TypeError):
+            pass
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as f:
+            temporary = f.name
+            json.dump(policy, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+        temporary = None
+        return digest
+    except OSError:
+        return None
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def read_switch(policy, env=None):
@@ -314,6 +350,8 @@ def main(argv=None):
     except ValueError as exc:
         p.error(str(exc))
     result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
+    if args.policy is None and save_snapshot(policy) is None:
+        result["notes"].append("정책 스냅숏을 남기지 못함: " + snapshot_dir())
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 3 if result["wait"] else 0

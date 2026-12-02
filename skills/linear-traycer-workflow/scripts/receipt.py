@@ -125,7 +125,23 @@ def parse_at(value, now, index):
     return at
 
 
-def replay(roster, fallback, policy):
+def policy_for_digest(digest, known, index):
+    for policy in known:
+        if policy is not None and resolver.policy_digest(policy) == digest:
+            return policy
+    try:
+        with open(os.path.join(resolver.snapshot_dir(), digest + ".json"), encoding="utf-8") as f:
+            policy = json.load(f)
+        if resolver.policy_digest(policy) == digest:
+            return policy
+    except (FileNotFoundError, ValueError, TypeError):
+        pass
+    except OSError as exc:
+        raise EnvironmentUnverifiable("대조 불가: fallback %d번 정책 스냅숏을 읽을 수 없음: %s" % (index, type(exc).__name__)) from exc
+    raise Mismatch("대조 불가: fallback %d번의 정책 지문 %s를 찾을 수 없음" % (index, digest[:12]))
+
+
+def replay(roster, fallback, policy, current_policy=None):
     """전환 기록을 순서대로 다시 계산한다. (마지막 배정, 구현이 실제로 돌고 있어야 하는 역할)을 돌려준다.
 
     구현의 상태는 하나만 추적한다. 기록의 reason이 "escalation"이면 리뷰 2회째의 상향이고
@@ -135,6 +151,7 @@ def replay(roster, fallback, policy):
     발송 때 계약에 없던 at 재계산은 소급하지 않으며 inputs.burn 키 유무로 판별한다.
     """
     mod = resolver_for(roster)
+    known = (policy, current_policy)
     inputs = roster["inputs"]
     now = datetime.datetime.fromisoformat(inputs["now"])
     exhausted, switches = list(inputs["exhausted"]), inputs["switches"]
@@ -152,17 +169,32 @@ def replay(roster, fallback, policy):
             raise Mismatch("대조 불가(원장 버전 %s): 발송 배정 재현 실패" % mod.CODE_ID[:12])
     actual = current["roles"].get("implement")  # 구현이 지금 돌고 있는 역할
     escalated = False
-    window_end = None  # 마지막 야간 종료 (시각, 바꾸기 전 구현 계열, 바꾸기 전 배정)
+    window_end = None  # (시각, 이전 구현 계열, 이전 배정, 새 지문, 이전 정책)
     for index, entry in enumerate(fallback, 1):
         if not isinstance(entry, dict):
             raise Mismatch("fallback %d번이 객체가 아님" % index)
         role, source, target, reason = entry.get("role"), entry.get("from"), entry.get("to"), entry.get("reason")
-        if role not in FALLBACK_ROLES or reason not in ("usage", "escalation", "night_window_end", "burn_end"):
+        if role not in FALLBACK_ROLES or reason not in ("usage", "escalation", "night_window_end", "burn_end", "policy_change"):
             raise Mismatch("fallback %d번의 role 또는 reason이 올바르지 않음" % index)
-        if source not in policy["families"] or target not in policy["families"]:
-            raise Mismatch("fallback %d번의 계열을 알 수 없음" % index)
         if not actual:
             raise Mismatch("fallback %d번: 구현을 배정할 수 없는 상태(대기)에서 이어진 기록" % index)
+
+        digest = entry.get("policy_digest")
+        if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise Mismatch("fallback %d번: 정책 지문이 올바르지 않음" % index)
+        if reason == "policy_change" and digest is None:
+            raise Mismatch("fallback %d번: 정책 지문이 없음" % index)
+        changed = digest is not None and digest != resolver.policy_digest(policy)
+        next_policy = policy_for_digest(digest, known, index) if changed else policy
+        timed_reason = reason in ("night_window_end", "burn_end", "policy_change")
+        at = parse_at(entry.get("at"), now, index) if timed_reason else None
+        next_digest = resolver.policy_digest(next_policy)
+        grouped = bool(timed_reason and window_end and window_end[0] == at and window_end[3] == next_digest)
+        source_policy = window_end[4] if grouped else policy
+        if source not in source_policy["families"] or target not in next_policy["families"]:
+            raise Mismatch("fallback %d번의 계열을 알 수 없음" % index)
+        if reason == "policy_change" and not changed and not grouped:
+            raise Mismatch("fallback %d번: 정책 지문이 바뀌지 않음" % index)
 
         timed_change = "burn" in inputs and entry.get("at") is not None
         if reason in ("usage", "escalation") and timed_change:
@@ -170,7 +202,9 @@ def replay(roster, fallback, policy):
             # 바뀌기 전 배정(from)은 그때 실제로 돌던 세션이므로 시각만으로 바꾸지 않는다.
             now = parse_at(entry.get("at"), now, index)
         if reason == "escalation":
-            fresh = compute() if timed_change else current
+            if changed:
+                policy = next_policy
+            fresh = compute() if timed_change or changed else current
             up = fresh.get("escalation")
             if role != "implement" or escalated or not up:
                 raise Mismatch("fallback %d번: 이 시점에는 구현을 올릴 수 없음" % index)
@@ -181,30 +215,33 @@ def replay(roster, fallback, policy):
             actual, escalated = up, True
             continue
 
-        if reason in ("night_window_end", "burn_end"):
+        if reason in ("night_window_end", "burn_end", "policy_change"):
             # 일정이 바뀌어(야간 구간 종료, 태우기 기한 종료) 배정을 다시 계산한 기록. 소진 목록·전환 횟수는 그대로 두고
             # at 시각으로 전체 배정을 다시 계산한다. 같은 시점에 여러 역할을 바꿨으면 역할마다 한 줄씩 남길 수 있다.
-            at = parse_at(entry.get("at"), now, index)
             if reason == "night_window_end":
-                if roster["night_roster"] != "auto" or call_resolver(mod, getattr(mod, "is_night", resolver.is_night), policy, at):
+                if roster["night_roster"] != "auto" or call_resolver(mod, getattr(mod, "is_night", resolver.is_night), next_policy, at):
                     raise Mismatch("fallback %d번: at 시각에 중국 모델 구간이 끝나지 않음(스위치 %s)" % (index, roster["night_roster"]))
-                if not policy["families"][source].get("cn") or policy["families"][target].get("cn"):
+                if not source_policy["families"][source].get("cn") or next_policy["families"][target].get("cn"):
                     raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서 비중국 모델로만 함" % index)
-            else:
+            elif reason == "burn_end":
                 burn = inputs.get("burn")
                 if not burn or call_resolver(mod, getattr(mod, "burn_active", resolver.burn_active), burn, at):
                     raise Mismatch("fallback %d번: at 시각에 태우기 기한이 끝나지 않음" % index)
+            if reason == "policy_change" and source == target:
+                raise Mismatch("fallback %d번: 계열이 바뀌지 않음" % index)
             held = actual["family"] if role == "implement" else family_of(current, role)
-            if window_end and window_end[0] == at:
-                # 같은 시각의 앞선 야간 종료 기록이 이미 다시 계산했다. 바꾸기 전 배정이 from, 지금 배정이 to여야 한다.
+            if grouped:
+                # 같은 재계산의 앞선 줄이 이미 배정을 바꿨다. 이전 from과 현재 to를 확인한다.
                 was = window_end[1] if role == "implement" else family_of(window_end[2], role)
                 if was != source or held != target:
-                    raise Mismatch("fallback %d번: 같은 시각 야간 종료 전 %s 배정은 %s→%s가 아님" % (index, role, source, target))
+                    raise Mismatch("fallback %d번: 같은 재계산 전 %s 배정은 %s→%s가 아님" % (index, role, source, target))
                 continue
             if held != source:
                 raise Mismatch("fallback %d번: 그 시점의 %s 배정은 %s가 아님" % (index, role, source))
-            window_end = (at, actual["family"], current)
+            window_end = (at, actual["family"], current, next_digest, policy)
             now = at
+            if changed:
+                policy = next_policy
             current = compute()
             if escalated:
                 # 이미 올린 구현은 주간 배정에서도 상향이 가능해야 유지된다(같은 계열 리뷰어면 구현을 올릴 수 없음).
@@ -227,6 +264,8 @@ def replay(roster, fallback, policy):
             exhausted.append(source)
         if role == "implement":
             switches += 1
+        if changed:
+            policy = next_policy
         current = compute()
         if role == "implement":
             # 올린 경로에서는 다시 계산한 상향 대상으로만 갈 수 있다. 없으면 대기해야 한다.
@@ -340,7 +379,7 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     roster = manifest["roster"]
     try:
         policy = dispatch_policy(manifest, roster, current_policy)
-        expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy)
+        expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy, current_policy)
     except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % exc
     bad = round_heads_error(review)  # 차단은 마지막 리뷰 뒤에 head가 바뀌었을 수 있어 head_sha와 맞추지 않는다
@@ -400,7 +439,7 @@ def compare(manifest, receipt, current_policy):
     fallback = receipt.get("fallback", [])
     if not isinstance(fallback, list):
         raise Mismatch("fallback이 목록이 아님")
-    expected, actual, escalated = replay(roster, fallback, policy)
+    expected, actual, escalated = replay(roster, fallback, policy, current_policy)
     roles = expected["roles"]
 
     # 구현은 전환 기록을 따라간 끝의 역할과 정확히 같아야 한다. 상향도 기록이 있어야 인정한다.

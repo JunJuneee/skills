@@ -661,5 +661,158 @@ class FromLinearTest(unittest.TestCase):
         self.assertTrue(self.reasons(description="## 검증 방식을 정한다\n- 미정\n")[1])
 
 
+def test_policy_change_replay(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    burn = resolve.parse_burn("codex")
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+    assert (r["roles"]["reviewer"]["family"], after["roles"]["reviewer"]["family"]) == ("qwen", "claude")
+    digest = resolve.save_snapshot(new)
+    assert resolve.policy_digest(json.loads((tmp_path / (digest + ".json")).read_text())) == digest
+    entry = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": digest}
+    manifest = {"roster": r, "policy": old}
+    assert receipt.validate(manifest, done(after, fallback=[entry]), new)[0]
+    same = dict(entry, policy_digest=resolve.policy_digest(old))
+    assert "바뀌지 않음" in receipt.validate(manifest, done(after, fallback=[same]), new)[1][0]
+    missing = "a" * 64
+    bad = dict(entry, policy_digest=missing)
+    assert "대조 불가" in receipt.validate(manifest, done(after, fallback=[bad]), new)[1][0]
+    (tmp_path / (missing + ".json")).write_text(json.dumps(new))
+    assert "대조 불가" in receipt.validate(manifest, done(after, fallback=[bad]), new)[1][0]
+    usage = dict(entry, reason="usage")
+    assert receipt.validate(manifest, done(after, fallback=[usage]), old)[0]
+    del usage["policy_digest"]
+    assert not receipt.validate(manifest, done(after, fallback=[usage]), old)[0]
+
+
+def test_snapshot_cli_and_direct(tmp_path, monkeypatch, capsys):
+    import json
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
+    monkeypatch.setattr(resolve, "load_policy", lambda *args: POLICY)
+    resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY)
+    assert not list(tmp_path.iterdir())
+    args = ["--project", "seoulseeing", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
+    assert resolve.main(args) == 0
+    capsys.readouterr()
+    path = tmp_path / (resolve.policy_digest(POLICY) + ".json")
+    assert resolve.policy_digest(json.loads(path.read_text())) == path.stem
+    first = path.stat().st_mtime_ns
+    assert resolve.main(args) == 0
+    capsys.readouterr()
+    assert path.stat().st_mtime_ns == first
+    invalid = tmp_path / "file"
+    invalid.write_text("x")
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(invalid))
+    assert resolve.main(args) == 0
+    assert "정책 스냅숏을 남기지 못함" in capsys.readouterr().out
+
+
+def test_fixed_resolver_digest_matches():
+    import subprocess
+    import types
+    import pytest
+    for _, blob in receipt.LEGACY_RESOLVERS:
+        result = subprocess.run(["git", "cat-file", "blob", blob], cwd=ROOT, capture_output=True)
+        if result.returncode:
+            pytest.skip("legacy resolver blob unavailable: " + blob)
+        fixed = types.ModuleType("fixed_resolver_test")
+        fixed.__file__ = resolve.__file__
+        exec(compile(result.stdout, fixed.__file__, "exec"), fixed.__dict__)
+        assert fixed.policy_digest(POLICY) == resolve.policy_digest(POLICY)
+
+
+def test_policy_change_switch_count_and_blocked():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    burn = resolve.parse_burn("codex")
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 1, burn)
+    change = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    usage = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
+    result, _, _ = receipt.replay(r, [change, usage], old, new)
+    assert result["inputs"]["switches"] == 2
+    blocked = {"status": "blocked", "blocked_kind": "review_limit", "review": {"rounds": 3}, "fallback": [change]}
+    answer = receipt.blocked_escalation_skip({"roster": r, "policy": old}, blocked, new)
+    assert answer == "리뷰가 3회째까지 갔는데 2회째 뒤 구현 상향(fallback reason escalation) 기록이 없음"
+
+
+def test_policy_change_same_time_multiple_roles():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0)
+    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0)
+    common = {"reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    entries = [dict(common, role="implement", **{"from": "qwen", "to": "codex"}),
+               dict(common, role="reviewer", **{"from": "deepseek", "to": "claude"})]
+    assert receipt.validate({"roster": r, "policy": old}, done(after, fallback=entries), new)[0]
+
+
+def test_same_recalculation_different_reasons():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["primary"] = "claude"
+    morning = NIGHT + datetime.timedelta(hours=11)
+    r = resolve.resolve(old, "seoulseeing", "L", "auto", NIGHT, [], 0)
+    result = resolve.resolve(new, "seoulseeing", "L", "auto", morning, [], 0)
+    assert (receipt.family_of(r, "implement"), receipt.family_of(r, "critic"), receipt.family_of(r, "reviewer")) == ("codex", "claude", "qwen")
+    common = {"at": morning.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    changes = [dict(common, role="implement", reason="policy_change", **{"from": "codex", "to": "claude"}),
+               dict(common, role="critic", reason="policy_change", **{"from": "claude", "to": "codex"}),
+               dict(common, role="reviewer", reason="night_window_end", **{"from": "qwen", "to": "codex"})]
+    for entries in (changes, list(reversed(changes))):
+        expected, actual, _ = receipt.replay(r, entries, old, new)
+        assert actual == result["roles"]["implement"]
+        assert expected["roles"] == result["roles"]
+
+
+def test_new_policy_family_and_snapshot_read_error(tmp_path, monkeypatch):
+    import errno
+    from unittest.mock import patch
+    import pytest
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["families"]["newfamily"] = copy.deepcopy(new["families"]["codex"])
+    new["test_roles"]["newfamily"] = copy.deepcopy(new["test_roles"]["codex"])
+    new["projects"]["seoulseeing"]["primary"] = "newfamily"
+    r = resolve.resolve(old, "seoulseeing", "L", "off", DAY, [], 0)
+    change = {"role": "implement", "from": "codex", "to": "newfamily", "reason": "policy_change", "at": DAY.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    assert receipt.replay(r, [change], old, new)[1]["family"] == "newfamily"
+    with patch("builtins.open", side_effect=PermissionError(errno.EACCES, "denied")):
+        with pytest.raises(receipt.EnvironmentUnverifiable):
+            receipt.policy_for_digest("a" * 64, [old], 1)
+
+
+
+def test_night_end_checks_new_policy_window():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["night"]["window_kst"] = [23, 8]
+    at = NIGHT.replace(day=23, hour=8, minute=30)
+    r = resolve.resolve(old, "seoulseeing", "L", "auto", NIGHT, [], 0)
+    entry = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": at.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    result, _, _ = receipt.replay(r, [entry], old, new)
+    assert receipt.family_of(result, "reviewer") == "claude"
+
+
+def test_what_if_snapshot_and_repair(tmp_path, monkeypatch, capsys):
+    import json
+    from unittest.mock import patch
+    directory = tmp_path / "snapshots"
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(directory))
+    monkeypatch.setattr(resolve, "load_policy", lambda *args: POLICY)
+    args = ["--project", "seoulseeing", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
+    assert resolve.main(args + ["--policy", "what-if.json"]) == 0
+    assert not directory.exists()
+    capsys.readouterr()
+    digest = resolve.save_snapshot(POLICY)
+    path = directory / (digest + ".json")
+    path.write_text("corrupted")
+    with patch.object(resolve.os, "fsync", wraps=resolve.os.fsync) as fsync:
+        assert resolve.save_snapshot(POLICY) == digest
+        fsync.assert_called_once()
+    assert resolve.policy_digest(json.loads(path.read_text())) == digest
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", "")
+    assert resolve.snapshot_dir() == os.path.expanduser("~/.traycer/policy-snapshots")
+
+
 if __name__ == "__main__":
     unittest.main()
