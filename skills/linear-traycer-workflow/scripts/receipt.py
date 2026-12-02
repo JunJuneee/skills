@@ -26,7 +26,16 @@ class Mismatch(Exception):
     pass
 
 
+class EnvironmentUnverifiable(Mismatch):
+    pass
+
+
+class EnvironmentReason(str):
+    """Keep the environment classification through validate's public return shape."""
+
+
 # 운영 checkout ~/Desktop/github/skills reflog 기준. D30 이후 발송에는 도장이 있어 표는 늘지 않는다.
+# 첫 시각 이전 무도장 roster는 대조 불가(실데이터 없음).
 LEGACY_RESOLVERS = [
     ("2026-11-22T16:25:34+09:00", "07aa08027fe147f100f072ea9f350450ea8ac4e4"),
     ("2026-12-02T08:13:13+09:00", "d622f66f061a9dd681e5ef6d06303f4206c91312"),
@@ -54,7 +63,17 @@ def resolver_for(roster):
         if blob == resolver.CODE_ID:
             return resolver
         if blob not in _RESOLVERS:
-            source = git("cat-file", "blob", blob)
+            try:
+                source = git("cat-file", "blob", blob)
+            except subprocess.CalledProcessError:
+                # 객체가 없는 것과 저장소 자체를 읽을 수 없는 경우를 분리한다.
+                try:
+                    git("rev-parse", "--git-dir")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise EnvironmentUnverifiable(type(exc).__name__) from exc
+                raise
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise EnvironmentUnverifiable(type(exc).__name__) from exc
             if resolver.git_blob_id(source) != blob:
                 raise ValueError("blob 해시가 일치하지 않음")
             mod = types.ModuleType("_ledger_resolve_" + blob)
@@ -65,14 +84,16 @@ def resolver_for(roster):
             mod.CODE_ID = blob
             _RESOLVERS[blob] = mod
         return _RESOLVERS[blob]
-    except BaseException as exc:
+    except EnvironmentUnverifiable as exc:
+        raise EnvironmentUnverifiable("대조 불가(원장 버전 %s): %s" % ((blob or "unknown")[:12], exc)) from exc
+    except (Exception, SystemExit) as exc:
         raise Mismatch("대조 불가(원장 버전 %s): %s" % ((blob or "unknown")[:12], exc)) from exc
 
 
 def call_resolver(mod, function, *args):
     try:
         return function(*args)
-    except BaseException as exc:
+    except (Exception, SystemExit) as exc:
         if mod is resolver:
             raise
         raise Mismatch("대조 불가(원장 버전 %s): %s" % (mod.CODE_ID[:12], type(exc).__name__)) from exc
@@ -343,6 +364,8 @@ def validate(manifest, receipt, current_policy):
         return True, [], "not_a_completed_receipt"
     try:
         reasons = compare(manifest, receipt, current_policy)
+    except EnvironmentUnverifiable as exc:
+        reasons = [EnvironmentReason(str(exc))]
     except Mismatch as exc:
         reasons = [str(exc)]
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
@@ -453,7 +476,7 @@ def main(argv=None):
         sys.stdout.write("\n")
         return 2
     result = {"ok": ok, "reasons": reasons}
-    if reasons and all(reason.startswith("대조 불가(원장 버전") for reason in reasons):
+    if reasons and all(isinstance(reason, EnvironmentReason) for reason in reasons):
         result["error"] = "unverifiable"
     if note:
         result["note"] = note
