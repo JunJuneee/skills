@@ -14,6 +14,17 @@ import os
 import re
 import sys
 
+def git_blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+try:
+    with open(__file__, "rb") as _source:
+        CODE_ID = git_blob_id(_source.read())
+except OSError:
+    CODE_ID = None
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_POLICY = os.path.join(os.path.dirname(HERE), "policy.json")
 LOCAL_OVERRIDE = os.path.expanduser("~/.traycer/workflow-policy.json")
@@ -147,6 +158,7 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
     other = "claude" if primary == "codex" else "codex"
 
     out = {
+        "resolver": CODE_ID,
         "project": project,
         "lane": lane,
         "night_roster": switch,
