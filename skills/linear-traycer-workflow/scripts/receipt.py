@@ -12,6 +12,8 @@ import json
 import os
 import re
 import sys
+import subprocess
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import resolve as resolver  # noqa: E402
@@ -22,6 +24,79 @@ FALLBACK_ROLES = ("implement", "reviewer", "critic")
 
 class Mismatch(Exception):
     pass
+
+
+class EnvironmentUnverifiable(Mismatch):
+    pass
+
+
+class EnvironmentReason(str):
+    """Keep the environment classification through validate's public return shape."""
+
+
+# 운영 checkout ~/Desktop/github/skills reflog 기준. D30 이후 발송에는 도장이 있어 표는 늘지 않는다.
+# 첫 시각 이전 무도장 roster는 대조 불가(실데이터 없음).
+LEGACY_RESOLVERS = [
+    ("2026-11-22T16:25:34+09:00", "07aa08027fe147f100f072ea9f350450ea8ac4e4"),
+    ("2026-12-02T08:13:13+09:00", "d622f66f061a9dd681e5ef6d06303f4206c91312"),
+]
+_RESOLVERS = {}
+
+
+def resolver_for(roster):
+    """Select exactly the dispatch-time resolver, or fail closed."""
+    stamp = roster.get("resolver")
+    stamped = isinstance(stamp, str) and re.fullmatch(r"[0-9a-fA-F]{40}", stamp)
+    blob = stamp.lower() if stamped else None
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    def git(*args):
+        return subprocess.check_output(["git", "-C", scripts, *args], stderr=subprocess.PIPE, timeout=10)
+    try:
+        if not stamped:
+            now = datetime.datetime.fromisoformat(roster["inputs"]["now"])
+            if now.tzinfo is None:
+                raise ValueError("발송 시각에 시간대가 없음")
+            blob = next((value for at, value in reversed(LEGACY_RESOLVERS)
+                         if datetime.datetime.fromisoformat(at) <= now), None)
+            if blob is None:
+                raise ValueError("발송 시각에 해당하는 원장 코드 없음")
+        if blob == resolver.CODE_ID:
+            return resolver
+        if blob not in _RESOLVERS:
+            try:
+                source = git("cat-file", "blob", blob)
+            except subprocess.CalledProcessError:
+                # 객체가 없는 것과 저장소 자체를 읽을 수 없는 경우를 분리한다.
+                try:
+                    git("rev-parse", "--git-dir")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise EnvironmentUnverifiable(type(exc).__name__) from exc
+                raise
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise EnvironmentUnverifiable(type(exc).__name__) from exc
+            if resolver.git_blob_id(source) != blob:
+                raise ValueError("blob 해시가 일치하지 않음")
+            mod = types.ModuleType("_ledger_resolve_" + blob)
+            mod.__file__ = os.path.join(scripts, "resolve.py")
+            exec(compile(source, mod.__file__, "exec"), mod.__dict__)
+            if not callable(getattr(mod, "resolve", None)):
+                raise ValueError("resolve 함수가 없음")
+            mod.CODE_ID = blob
+            _RESOLVERS[blob] = mod
+        return _RESOLVERS[blob]
+    except EnvironmentUnverifiable as exc:
+        raise EnvironmentUnverifiable("대조 불가(원장 버전 %s): %s" % ((blob or "unknown")[:12], exc)) from exc
+    except (Exception, SystemExit) as exc:
+        raise Mismatch("대조 불가(원장 버전 %s): %s" % ((blob or "unknown")[:12], exc)) from exc
+
+
+def call_resolver(mod, function, *args):
+    try:
+        return function(*args)
+    except (Exception, SystemExit) as exc:
+        if mod is resolver:
+            raise
+        raise Mismatch("대조 불가(원장 버전 %s): %s" % (mod.CODE_ID[:12], type(exc).__name__)) from exc
 
 
 def text(value):
@@ -57,16 +132,24 @@ def replay(roster, fallback, policy):
     "usage"이면 사용량 소진 전환이고, "night_window_end"이면 야간 구간이 끝나 중국 모델에서 주간 배정으로
     바꾼 것이다(기록의 at 시각으로 다시 계산하며 전환 횟수에 세지 않는다).
     기록이 그 시점의 실제 배정과 맞지 않으면 Mismatch다.
+    발송 때 계약에 없던 at 재계산은 소급하지 않으며 inputs.burn 키 유무로 판별한다.
     """
+    mod = resolver_for(roster)
     inputs = roster["inputs"]
     now = datetime.datetime.fromisoformat(inputs["now"])
     exhausted, switches = list(inputs["exhausted"]), inputs["switches"]
 
     def compute():
-        return resolver.resolve(policy, roster["project"], roster["lane"], roster["night_roster"], now,
-                                resolver.parse_exhausted(",".join(exhausted), policy), switches, inputs.get("burn"))
+        args = [policy, roster["project"], roster["lane"], roster["night_roster"], now,
+                resolver.parse_exhausted(",".join(exhausted), policy), switches]
+        if "burn" in inputs:
+            args.append(inputs["burn"])
+        return call_resolver(mod, mod.resolve, *args)
 
     current = compute()
+    if mod is not resolver:
+        if json.dumps(current, sort_keys=True) != json.dumps(roster, sort_keys=True):
+            raise Mismatch("대조 불가(원장 버전 %s): 발송 배정 재현 실패" % mod.CODE_ID[:12])
     actual = current["roles"].get("implement")  # 구현이 지금 돌고 있는 역할
     escalated = False
     window_end = None  # 마지막 야간 종료 (시각, 바꾸기 전 구현 계열, 바꾸기 전 배정)
@@ -81,12 +164,13 @@ def replay(roster, fallback, policy):
         if not actual:
             raise Mismatch("fallback %d번: 구현을 배정할 수 없는 상태(대기)에서 이어진 기록" % index)
 
-        if reason in ("usage", "escalation") and entry.get("at") is not None:
+        timed_change = "burn" in inputs and entry.get("at") is not None
+        if reason in ("usage", "escalation") and timed_change:
             # 기록 시각이 있으면 바뀐 뒤 배정(to)만 그 시각으로 계산한다(그사이 태우기 기한이나 야간 구간이 바뀌었을 수 있다).
             # 바뀌기 전 배정(from)은 그때 실제로 돌던 세션이므로 시각만으로 바꾸지 않는다.
             now = parse_at(entry.get("at"), now, index)
         if reason == "escalation":
-            fresh = compute() if entry.get("at") is not None else current
+            fresh = compute() if timed_change else current
             up = fresh.get("escalation")
             if role != "implement" or escalated or not up:
                 raise Mismatch("fallback %d번: 이 시점에는 구현을 올릴 수 없음" % index)
@@ -102,13 +186,13 @@ def replay(roster, fallback, policy):
             # at 시각으로 전체 배정을 다시 계산한다. 같은 시점에 여러 역할을 바꿨으면 역할마다 한 줄씩 남길 수 있다.
             at = parse_at(entry.get("at"), now, index)
             if reason == "night_window_end":
-                if roster["night_roster"] != "auto" or resolver.is_night(policy, at):
+                if roster["night_roster"] != "auto" or call_resolver(mod, getattr(mod, "is_night", resolver.is_night), policy, at):
                     raise Mismatch("fallback %d번: at 시각에 중국 모델 구간이 끝나지 않음(스위치 %s)" % (index, roster["night_roster"]))
                 if not policy["families"][source].get("cn") or policy["families"][target].get("cn"):
                     raise Mismatch("fallback %d번: 야간 종료 전환은 중국 모델에서 비중국 모델로만 함" % index)
             else:
                 burn = inputs.get("burn")
-                if not burn or resolver.burn_active(burn, at):
+                if not burn or call_resolver(mod, getattr(mod, "burn_active", resolver.burn_active), burn, at):
                     raise Mismatch("fallback %d번: at 시각에 태우기 기한이 끝나지 않음" % index)
             held = actual["family"] if role == "implement" else family_of(current, role)
             if window_end and window_end[0] == at:
@@ -161,12 +245,14 @@ def replay(roster, fallback, policy):
 
 def dispatch_policy(manifest, roster, current_policy):
     """발송 때의 정책. 명세에 정책이 없으면 지금 정책이 그때와 같은지 지문으로 확인한다. 다르면 Mismatch."""
+    mod = resolver_for(roster)
+    digest = getattr(mod, "policy_digest", resolver.policy_digest)
     policy = manifest.get("policy")
     if policy is None:
         policy = current_policy
-        if resolver.policy_digest(policy) != roster.get("policy_digest"):
+        if call_resolver(mod, digest, policy) != roster.get("policy_digest"):
             raise Mismatch("명세에 정책이 없고 현재 정책이 발송 때와 달라 대조할 수 없음")
-    elif resolver.policy_digest(policy) != roster.get("policy_digest"):
+    elif call_resolver(mod, digest, policy) != roster.get("policy_digest"):
         raise Mismatch("명세의 정책이 roster를 계산한 정책과 다름")
     return policy
 
@@ -249,6 +335,8 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
         return None
     if limit_kind and not isinstance(receipt.get("fallback", []), list):
         return "리뷰 상한 차단인데 fallback이 목록이 아님"
+    if review["rounds"] < 3:
+        return None
     roster = manifest["roster"]
     try:
         policy = dispatch_policy(manifest, roster, current_policy)
@@ -276,6 +364,8 @@ def validate(manifest, receipt, current_policy):
         return True, [], "not_a_completed_receipt"
     try:
         reasons = compare(manifest, receipt, current_policy)
+    except EnvironmentUnverifiable as exc:
+        reasons = [EnvironmentReason(str(exc))]
     except Mismatch as exc:
         reasons = [str(exc)]
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
@@ -386,6 +476,8 @@ def main(argv=None):
         sys.stdout.write("\n")
         return 2
     result = {"ok": ok, "reasons": reasons}
+    if reasons and all(isinstance(reason, EnvironmentReason) for reason in reasons):
+        result["error"] = "unverifiable"
     if note:
         result["note"] = note
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)

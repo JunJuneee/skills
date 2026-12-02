@@ -201,6 +201,40 @@ class ReceiptTest(unittest.TestCase):
                             nwe("reviewer", "deepseek", "claude")])
         self.assertFalse(self.check(night, rc)[0])
 
+    def test_legacy_escalation_at_does_not_change_dispatch_reviewer(self):
+        start = datetime.datetime.fromisoformat("2026-11-29T16:30:00+09:00")
+        at = datetime.datetime.fromisoformat("2026-11-29T14:44:00+00:00")
+        r = roster(now=start)
+        later = roster(now=at)
+        entry = {"role": "implement", "from": "codex", "to": "codex",
+                 "reason": "escalation", "at": at.isoformat()}
+        old = copy.deepcopy(r)
+        old["inputs"].pop("burn")
+        up = r["escalation"]
+        old_receipt = done(r, implement={"family": up["family"], "model": up["model"]},
+                           review={"rounds": 2}, fallback=[entry])
+        self.assertNotEqual(r["roles"]["reviewer"], later["roles"]["reviewer"])
+        self.assertEqual(self.check(old, old_receipt)[:2], (True, []))
+        self.assertFalse(self.check(r, old_receipt)[0])
+        new_up = later["escalation"]
+        new_receipt = done(later, implement={"family": new_up["family"], "model": new_up["model"]},
+                           review={"rounds": 2}, fallback=[entry])
+        self.assertEqual(self.check(r, new_receipt)[:2], (True, []))
+
+    def test_legacy_usage_at_keeps_dispatch_time(self):
+        start = datetime.datetime.fromisoformat("2026-11-29T16:30:00+09:00")
+        at = datetime.datetime.fromisoformat("2026-11-29T14:44:00+00:00")
+        r = roster(now=start)
+        old = copy.deepcopy(r)
+        old["inputs"].pop("burn")
+        after = roster(now=start, exhausted=["codex"])
+        entry = {"role": "implement", "from": "codex", "to": after["roles"]["implement"]["family"],
+                 "reason": "usage", "at": at.isoformat()}
+        expected, _, _ = receipt.replay(old, [entry], POLICY)
+        self.assertEqual(expected["roles"], after["roles"])
+        with self.assertRaises(receipt.Mismatch):
+            receipt.replay(r, [entry], POLICY)
+
     def test_burn_is_replayed_from_roster_inputs(self):
         burn = resolve.parse_burn("claude")
         r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, [], 0, burn)
