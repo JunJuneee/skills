@@ -661,5 +661,89 @@ class FromLinearTest(unittest.TestCase):
         self.assertTrue(self.reasons(description="## 검증 방식을 정한다\n- 미정\n")[1])
 
 
+def test_policy_change_replay(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    burn = resolve.parse_burn("codex")
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+    assert (r["roles"]["reviewer"]["family"], after["roles"]["reviewer"]["family"]) == ("qwen", "claude")
+    digest = resolve.save_snapshot(new)
+    assert resolve.policy_digest(json.loads((tmp_path / (digest + ".json")).read_text())) == digest
+    entry = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": digest}
+    manifest = {"roster": r, "policy": old}
+    assert receipt.validate(manifest, done(after, fallback=[entry]), new)[0]
+    same = dict(entry, policy_digest=resolve.policy_digest(old))
+    assert "바뀌지 않음" in receipt.validate(manifest, done(after, fallback=[same]), new)[1][0]
+    missing = "a" * 64
+    bad = dict(entry, policy_digest=missing)
+    assert "대조 불가" in receipt.validate(manifest, done(after, fallback=[bad]), new)[1][0]
+    (tmp_path / (missing + ".json")).write_text(json.dumps(new))
+    assert "대조 불가" in receipt.validate(manifest, done(after, fallback=[bad]), new)[1][0]
+    usage = dict(entry, reason="usage")
+    assert receipt.validate(manifest, done(after, fallback=[usage]), old)[0]
+    del usage["policy_digest"]
+    assert not receipt.validate(manifest, done(after, fallback=[usage]), old)[0]
+
+
+def test_snapshot_cli_and_direct(tmp_path, monkeypatch, capsys):
+    import json
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
+    monkeypatch.setattr(resolve, "load_policy", lambda *args: POLICY)
+    resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY)
+    assert not list(tmp_path.iterdir())
+    args = ["--project", "seoulseeing", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
+    assert resolve.main(args) == 0
+    capsys.readouterr()
+    path = tmp_path / (resolve.policy_digest(POLICY) + ".json")
+    assert resolve.policy_digest(json.loads(path.read_text())) == path.stem
+    first = path.stat().st_mtime_ns
+    assert resolve.main(args) == 0
+    capsys.readouterr()
+    assert path.stat().st_mtime_ns == first
+    invalid = tmp_path / "file"
+    invalid.write_text("x")
+    monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(invalid))
+    assert resolve.main(args) == 0
+    assert "정책 스냅숏을 남기지 못함" in capsys.readouterr().out
+
+
+def test_fixed_resolver_digest_matches():
+    import subprocess
+    source = subprocess.check_output(["git", "show", "310ef6f:skills/linear-traycer-workflow/scripts/resolve.py"], cwd=ROOT)
+    import types
+    fixed = types.ModuleType("fixed_resolver_test")
+    fixed.__file__ = resolve.__file__
+    exec(compile(source, fixed.__file__, "exec"), fixed.__dict__)
+    assert fixed.policy_digest(POLICY) == resolve.policy_digest(POLICY)
+
+
+def test_policy_change_switch_count_and_blocked():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    burn = resolve.parse_burn("codex")
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 1, burn)
+    change = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    usage = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
+    result, _, _ = receipt.replay(r, [change, usage], old, new)
+    assert result["inputs"]["switches"] == 2
+    blocked = {"status": "blocked", "blocked_kind": "review_limit", "review": {"rounds": 3}, "fallback": [change]}
+    answer = receipt.blocked_escalation_skip({"roster": r, "policy": old}, blocked, new)
+    assert answer is None or "대조 불가" not in answer
+
+
+def test_policy_change_same_time_multiple_roles():
+    old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
+    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0)
+    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0)
+    common = {"reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
+    entries = [dict(common, role="implement", **{"from": "qwen", "to": "codex"}),
+               dict(common, role="reviewer", **{"from": "deepseek", "to": "claude"})]
+    assert receipt.validate({"roster": r, "policy": old}, done(after, fallback=entries), new)[0]
+
+
 if __name__ == "__main__":
     unittest.main()
