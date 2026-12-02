@@ -234,7 +234,7 @@ def replay(roster, fallback, policy, current_policy=None):
                 # 같은 재계산의 앞선 줄이 이미 배정을 바꿨다. 이전 from과 현재 to를 확인한다.
                 was = window_end[1] if role == "implement" else family_of(window_end[2], role)
                 if was != source or held != target:
-                    raise Mismatch("fallback %d번: 같은 시각 야간 종료 전 %s 배정은 %s→%s가 아님" % (index, role, source, target))
+                    raise Mismatch("fallback %d번: 같은 재계산 전 %s 배정은 %s→%s가 아님" % (index, role, source, target))
                 continue
             if held != source:
                 raise Mismatch("fallback %d번: 그 시점의 %s 배정은 %s가 아님" % (index, role, source))
