@@ -148,7 +148,7 @@ Traycer child에게 구현·TC·검증을 맡길 때 가용한 `traycer-implemen
 
 ## 사용량 소진과 계열 전환
 
-`resolve.py` 출력의 `policy_digest`를 계약에 적고, 새 위임마다 다시 계산한 지문을 계약의 지문 또는 마지막 fallback 지문과 비교한다. 모든 fallback에 그 `to`를 계산한 출력의 `policy_digest`를 적는다. `at`은 정책 파일 변경 시각이 아니라 해당 배정을 낸 출력의 `inputs.now`다. 같은 재계산으로 바뀐 역할은 같은 `at`과 지문으로 각 줄에 기록한다. 소진·야간 종료·태우기 종료가 아닌 정책 변경으로 배정이 달라졌으면 역할마다 `{role, from, to, reason: "policy_change", at, policy_digest}`를 남기며 전환 횟수에 세지 않는다. 진행 중인 세션은 정책 변경만으로 교체하지 않고 새로 위임할 때 적용한다.
+`resolve.py` 출력의 `policy_digest`를 계약에 적고, 새 위임마다 다시 계산한 지문을 계약의 지문 또는 마지막 fallback 지문과 비교한다. `inherited`를 제외한 모든 fallback에 그 `to`를 계산한 출력의 `policy_digest`를 적는다. 코드 변경 없이 앞 실행의 head를 이어받는 `inherited`에는 `at`·`policy_digest`를 적지 않는다. 재개 실행에서 상향 구현으로 새로 고쳐 escalation을 다시 적을 때 `at`은 이번 실행이 상향 모델에 처음 위임한 배정의 `inputs.now`다. 앞 실행의 시각을 복사하지 않는다. `at`은 정책 파일 변경 시각이 아니라 해당 배정을 낸 출력의 `inputs.now`다. 같은 재계산으로 바뀐 역할은 같은 `at`과 지문으로 각 줄에 기록한다. 소진·야간 종료·태우기 종료가 아닌 정책 변경으로 배정이 달라졌으면 역할마다 `{role, from, to, reason: "policy_change", at, policy_digest}`를 남기며 전환 횟수에 세지 않는다. 진행 중인 세션은 정책 변경만으로 교체하지 않고 새로 위임할 때 적용한다.
 
 rate limit·네트워크·하네스 실패가 나면 먼저 해당 시도의 실제 종료·결과·전달 상태를 확인한다. 살아 있는 작업이나 결과가 불명확한 쓰기를 복제하지 않는다. 일시 오류면 같은 설정으로 한 번 다시 시도한다. 사용량 소진이면 아래 순서로 전환한다.
 

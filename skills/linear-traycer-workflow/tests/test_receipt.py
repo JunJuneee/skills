@@ -614,6 +614,193 @@ def node(**over):
     return base
 
 
+class InheritedReceiptTest(unittest.TestCase):
+    H = "c" * 40
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.runs = Path(self.tmp.name) / "runs"
+        self.runs.mkdir()
+        self.old = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY, [], 0, resolve.parse_burn("off"))
+        self.new = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=1), [], 0, resolve.parse_burn("off"))
+        self.up = self.old["escalation"]
+        self.before = done(self.old, run_id="A", issue_id="JAY-1", head_sha=self.H,
+                           implement={k: self.up[k] for k in ("family", "model")},
+                           fallback=[{"role": "implement", "from": "codex", "to": "codex", "reason": "escalation", "at": DAY.isoformat()}])
+        self.rc = done(self.new, run_id="B", issue_id="JAY-1", head_sha=self.H,
+                       implement={k: self.up[k] for k in ("family", "model")},
+                       review={"rounds": 3, "round_heads": ["a" * 40, "b" * 40, self.H]},
+                       fallback=[{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "A"}])
+        self.save("A", self.old, self.before)
+
+    def save(self, name, r, rc, final=False):
+        import json
+        directory = self.runs / name
+        directory.mkdir(exist_ok=True)
+        assignment = directory / "assignment.json"
+        assignment.write_text(json.dumps({"roster": r, "policy": POLICY}))
+        (directory / "manifest.json").write_text(json.dumps({"job": {"issue_id": "JAY-1"}, "issue_snapshot": {"policy_assignment": str(assignment)}}))
+        (directory / ("receipt.final.json" if final else "receipt.json")).write_text(json.dumps(rc))
+
+    def check(self, rc=None, current=None):
+        return receipt.validate({"roster": current or self.new, "policy": POLICY}, rc or self.rc, POLICY, runs_dir=self.runs)
+
+    def test_inherited_escalation_and_owner_reset(self):
+        self.assertEqual(self.check()[:2], (True, []))
+        rc = copy.deepcopy(self.rc)
+        rc["review"].update(rounds=1, round_heads=[self.H])
+        self.assertTrue(self.check(rc)[0])
+        rc["fallback"][0].update(at="invalid", policy_digest=42)
+        self.assertTrue(self.check(rc)[0])
+
+    def test_old_escalation_time_still_rejected(self):
+        rc = copy.deepcopy(self.rc)
+        rc["fallback"] = self.before["fallback"]
+        self.assertIn("앞선 계산보다 이름", self.check(rc)[1][0])
+
+    def test_invalid_inheritance(self):
+        for key, value in (("head_sha", "d" * 40), ("issue_id", "other"), ("implement", self.new["roles"]["implement"])):
+            with self.subTest(key=key):
+                rc = copy.deepcopy(self.rc)
+                rc[key] = value
+                self.assertFalse(self.check(rc)[0])
+        for name in (None, "B", "../A", ".", "..", "missing", ""):
+            with self.subTest(from_run=name):
+                rc = copy.deepcopy(self.rc)
+                rc["fallback"][0]["from_run"] = name
+                self.assertFalse(self.check(rc)[0])
+        for key, value in (("role", "reviewer"), ("from", "claude"), ("to", "claude")):
+            rc = copy.deepcopy(self.rc)
+            rc["fallback"][0][key] = value
+            self.assertFalse(self.check(rc)[0])
+        rc = copy.deepcopy(self.rc)
+        del rc["fallback"][0]["from_run"]
+        self.assertFalse(self.check(rc)[0])
+        for role in ("implement", "reviewer"):
+            rc = copy.deepcopy(self.rc)
+            rc["fallback"].append(dict(rc["fallback"][0], role=role))
+            self.assertFalse(self.check(rc)[0])
+        rc = copy.deepcopy(self.rc)
+        rc["fallback"].insert(0, {"role": "reviewer", "from": "claude", "to": "codex", "reason": "usage"})
+        self.assertFalse(self.check(rc)[0])
+        later = copy.deepcopy(self.old)
+        later["inputs"]["now"] = (DAY + datetime.timedelta(hours=2)).isoformat()
+        self.save("A", later, self.before)
+        self.assertFalse(self.check()[0])
+
+    def test_prior_receipt_errors_and_final_precedence(self):
+        for change in ({"implement": {"family": "wrong", "model": "wrong"}}, {"fallback": [{"reason": "invalid"}]}, {"head_sha": None}, {"issue_id": "other"}):
+            with self.subTest(change=change):
+                self.save("A", self.old, dict(self.before, **change))
+                ok, why, _ = self.check()
+                self.assertFalse(ok)
+                if "head_sha" in change:
+                    self.assertIn("앞 영수증에 head_sha 없음", why[0])
+        no_head = dict(self.before, head_sha=None, review={"rounds": 1, "round_heads": [self.H]})
+        self.save("A", self.old, no_head)
+        self.assertIn("앞 영수증에 head_sha 없음", self.check()[1][0])
+        self.save("A", self.old, self.before, final=True)
+        self.assertTrue(self.check()[0])
+
+    def test_two_hops_cycle_and_depth(self):
+        self.save("B", self.new, dict(self.rc, status="blocked"))
+        third = copy.deepcopy(self.rc)
+        third.update(run_id="C")
+        third["fallback"][0]["from_run"] = "B"
+        r = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
+        self.assertTrue(self.check(third, r)[0])
+        cycle = dict(self.before, fallback=[dict(self.rc["fallback"][0], from_run="B")])
+        self.save("A", self.old, cycle)
+        self.assertFalse(self.check(third, r)[0])
+        # 8 inherited 간선은 허용하고 9번째는 거부한다.
+        self.save("A", self.old, self.before)
+        previous = "A"
+        for index in range(1, 10):
+            name = "hop%d" % index
+            r = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=index), [], 0, resolve.parse_burn("off"))
+            rc = copy.deepcopy(self.rc)
+            rc.update(run_id=name)
+            rc["fallback"][0]["from_run"] = previous
+            self.assertEqual(self.check(rc, r)[0], index <= 8, index)
+            self.save(name, r, rc)
+            previous = name
+
+    def test_non_escalated_r3_and_reviewer_recalculation(self):
+        # 앞 구현은 M 줄의 기본 모델이며 이번 L 줄 기본 모델과 다르다.
+        earlier = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY, [], 0)
+        before = done(earlier, run_id="A", issue_id="JAY-1", head_sha=self.H)
+        self.save("A", earlier, before)
+        night = resolve.resolve(POLICY, "seoulseeing", "L", "auto", NIGHT, [], 0)
+        morning = NIGHT + datetime.timedelta(hours=11)
+        after = resolve.resolve(POLICY, "seoulseeing", "L", "auto", morning, [], 0)
+        rc = done(after, run_id="B", issue_id="JAY-1", head_sha=self.H,
+                  fallback=[self.rc["fallback"][0], {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": morning.isoformat()}])
+        rc["fallback"][0] = dict(rc["fallback"][0])
+        rc["implement"] = before["implement"]
+        self.assertNotEqual(rc["implement"]["model"], after["roles"]["implement"]["model"])
+        self.assertTrue(self.check(rc, night)[0])
+        new_policy = copy.deepcopy(POLICY)
+        new_policy["projects"]["seoulseeing"]["cn_allowed"] = False
+        rc["fallback"][1].update(reason="policy_change", at=NIGHT.isoformat(),
+                                  policy_digest=resolve.policy_digest(new_policy))
+        self.assertTrue(receipt.validate({"roster": night, "policy": POLICY}, rc, new_policy, runs_dir=self.runs)[0])
+        # 상향 아닌 M 구현은 2회째 뒤 변경을 여전히 거부한다.
+        before = done(self.old, run_id="A", issue_id="JAY-1", head_sha=self.H)
+        self.save("A", self.old, before)
+        rc = copy.deepcopy(self.rc)
+        rc["implement"] = before["implement"]
+        self.assertIn("2회째 뒤 구현 상향", self.check(rc)[1][0])
+
+    def test_escalated_inheritance_survives_reviewer_timed_change(self):
+        night = resolve.resolve(POLICY, "seoulseeing", "L", "auto", NIGHT, [], 0)
+        morning = NIGHT + datetime.timedelta(hours=11)
+        after = resolve.resolve(POLICY, "seoulseeing", "L", "auto", morning, [], 0)
+        rc = done(after, run_id="B", issue_id="JAY-1", head_sha=self.H,
+                  implement=self.rc["implement"],
+                  fallback=[self.rc["fallback"][0], {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": morning.isoformat()}])
+        self.assertIsNone(after.get("escalation"))
+        self.assertTrue(self.check(rc, night)[0])
+
+    def test_unknown_runs_and_missing_files_and_io_errors(self):
+        import errno
+        from unittest.mock import patch
+        with self.assertRaisesRegex(receipt.Mismatch, "대조 불가"):
+            receipt.replay(self.new, self.rc["fallback"], POLICY)
+        with patch("builtins.open", side_effect=PermissionError(errno.EACCES, "denied")):
+            result = self.check()
+            self.assertIsInstance(result[1][0], receipt.EnvironmentReason)
+        for filename in ("manifest.json", "assignment.json", "receipt.json"):
+            path = self.runs / "A" / filename
+            original = path.read_text()
+            for content in ("broken", "{}"):
+                path.write_text(content)
+                self.assertFalse(self.check()[0])
+                self.assertIn("대조 불가", self.check()[1][0])
+            path.unlink()
+            self.assertIn("대조 불가", self.check()[1][0])
+            path.write_text(original)
+
+    def test_cli_validate_and_blocked_infer_runs(self):
+        import contextlib, io, json
+        directory = self.runs / "B"
+        directory.mkdir()
+        assignment = directory / "assignment.json"
+        assignment.write_text(json.dumps({"roster": self.new, "policy": POLICY}))
+        path = directory / "receipt.json"
+        for command, status in (("validate", "completed"), ("blocked-escalation", "blocked")):
+            path.write_text(json.dumps(dict(self.rc, status=status)))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = receipt.main([command, "--manifest", str(assignment), "--receipt", str(path)])
+            self.assertEqual(code, 0, out.getvalue())
+        self.assertIsNone(receipt.blocked_escalation_skip({"roster": self.new, "policy": POLICY}, dict(self.rc, status="blocked"), POLICY, runs_dir=self.runs))
+        missing = receipt.blocked_escalation_skip({"roster": self.new, "policy": POLICY}, dict(self.rc, status="blocked"), POLICY)
+        self.assertEqual(receipt.skip_kind(missing), "unverifiable")
+
+
 class FromLinearTest(unittest.TestCase):
     def reasons(self, project="core-ser", repo="SaladLabInc/x", pr=False, **over):
         return preflight.check(preflight.from_linear(node(**over), repo, pr), POLICY, project)
