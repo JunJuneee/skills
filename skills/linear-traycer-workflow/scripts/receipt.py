@@ -6,6 +6,7 @@
 명세의 `roster`와 `policy`는 발송 때 `preflight.py`가 돌려준 값이다. PR 상태나 Linear 상태 확인은
 실행기가 한다. inherited는 코드 변경 없이 앞 실행 head를 이어받은 기록이다. 영수증 경로의 부모의 부모(runs)에서
 앞 manifest·배정·영수증을 읽어 대조하며 at·policy_digest는 검사하지 않는다.
+배정 `resolver` 도장은 원장 checkout HEAD에서 닿는 resolve.py 이력이나 LEGACY_RESOLVERS에 있는 blob만 실행한다.
 종료 코드는 0 통과, 2 불일치(읽을 수 없는 입력 포함)다.
 """
 import argparse
@@ -44,6 +45,23 @@ LEGACY_RESOLVERS = [
     ("2026-12-02T08:13:13+09:00", "d622f66f061a9dd681e5ef6d06303f4206c91312"),
 ]
 _RESOLVERS = {}
+_HISTORY = {}
+
+
+def resolver_history(git, scripts):
+    """Blob ids resolve.py had in commits reachable from the current HEAD (merges included). Raises on git failure."""
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii", "replace").strip()
+    key = (scripts, head)
+    if key not in _HISTORY:
+        out = git("log", "--full-history", "-m", "--raw", "--no-abbrev", "--format=", head, "--", "resolve.py")
+        blobs = set()
+        for line in out.decode("utf-8", "replace").splitlines():
+            if line.startswith(":"):
+                fields = line.split("\t", 1)[0].split()
+                blobs.update(value.lower() for value in fields[2:4] if re.fullmatch(r"[0-9a-fA-F]{40}", value))
+        blobs.discard("0" * 40)
+        _HISTORY[key] = frozenset(blobs)
+    return _HISTORY[key]
 
 
 def resolver_for(roster):
@@ -65,6 +83,14 @@ def resolver_for(roster):
                 raise ValueError("발송 시각에 해당하는 원장 코드 없음")
         if blob == resolver.CODE_ID:
             return resolver
+        # 원장 이력(지금 HEAD에서 닿는 resolve.py)이나 고정 표의 blob만 실행한다(D38). 이미 읽은 모듈도 매번 다시 본다.
+        if blob not in {value for _, value in LEGACY_RESOLVERS}:
+            try:
+                history = resolver_history(git, scripts)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise EnvironmentUnverifiable(type(exc).__name__) from exc
+            if blob not in history:
+                raise ValueError("도장 blob이 resolve.py 이력에 없음")
         if blob not in _RESOLVERS:
             try:
                 source = git("cat-file", "blob", blob)
