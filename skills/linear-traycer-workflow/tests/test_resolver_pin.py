@@ -177,6 +177,18 @@ class ResolverPinTest(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertNotIn(blob, base.receipt._RESOLVERS)
 
+    def test_history_follows_head_and_rechecks_cached_resolver(self):
+        stamped = copy.deepcopy(self.roster_no_burn)
+        stamped['resolver'] = self.stamped_blob
+        self.assertEqual(base.receipt.resolver_for(stamped).CODE_ID, self.stamped_blob)
+        self.assertIn(self.stamped_blob, base.receipt._RESOLVERS)
+        # 같은 프로세스에서 HEAD가 도장 커밋 이전으로 바뀌면 캐시된 모듈도 쓰지 않는다.
+        self.git('checkout', '-q', '--detach', 'HEAD~2')
+        with self.assertRaisesRegex(base.receipt.Mismatch, '이력에 없음'):
+            base.receipt.resolver_for(stamped)
+        self.git('checkout', '-q', '-')
+        self.assertEqual(base.receipt.resolver_for(stamped).CODE_ID, self.stamped_blob)
+
     def test_history_read_failure_is_environment(self):
         stamped = copy.deepcopy(self.roster_no_burn)
         stamped['resolver'] = self.stamped_blob

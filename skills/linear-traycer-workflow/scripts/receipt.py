@@ -49,17 +49,19 @@ _HISTORY = {}
 
 
 def resolver_history(git, scripts):
-    """Blob ids resolve.py had in commits reachable from HEAD (merges included). Raises on git failure."""
-    if scripts not in _HISTORY:
-        out = git("log", "--full-history", "-m", "--raw", "--no-abbrev", "--format=", "HEAD", "--", "resolve.py")
+    """Blob ids resolve.py had in commits reachable from the current HEAD (merges included). Raises on git failure."""
+    head = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii", "replace").strip()
+    key = (scripts, head)
+    if key not in _HISTORY:
+        out = git("log", "--full-history", "-m", "--raw", "--no-abbrev", "--format=", head, "--", "resolve.py")
         blobs = set()
         for line in out.decode("utf-8", "replace").splitlines():
             if line.startswith(":"):
                 fields = line.split("\t", 1)[0].split()
                 blobs.update(value.lower() for value in fields[2:4] if re.fullmatch(r"[0-9a-fA-F]{40}", value))
         blobs.discard("0" * 40)
-        _HISTORY[scripts] = frozenset(blobs)
-    return _HISTORY[scripts]
+        _HISTORY[key] = frozenset(blobs)
+    return _HISTORY[key]
 
 
 def resolver_for(roster):
@@ -81,15 +83,15 @@ def resolver_for(roster):
                 raise ValueError("발송 시각에 해당하는 원장 코드 없음")
         if blob == resolver.CODE_ID:
             return resolver
+        # 원장 이력(지금 HEAD에서 닿는 resolve.py)이나 고정 표의 blob만 실행한다(D38). 이미 읽은 모듈도 매번 다시 본다.
+        if blob not in {value for _, value in LEGACY_RESOLVERS}:
+            try:
+                history = resolver_history(git, scripts)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise EnvironmentUnverifiable(type(exc).__name__) from exc
+            if blob not in history:
+                raise ValueError("도장 blob이 resolve.py 이력에 없음")
         if blob not in _RESOLVERS:
-            # 원장 이력(HEAD에서 닿는 resolve.py)이나 고정 표의 blob만 실행한다(D38).
-            if blob not in {value for _, value in LEGACY_RESOLVERS}:
-                try:
-                    history = resolver_history(git, scripts)
-                except (OSError, subprocess.SubprocessError) as exc:
-                    raise EnvironmentUnverifiable(type(exc).__name__) from exc
-                if blob not in history:
-                    raise ValueError("도장 blob이 resolve.py 이력에 없음")
             try:
                 source = git("cat-file", "blob", blob)
             except subprocess.CalledProcessError:
