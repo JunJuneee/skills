@@ -45,7 +45,9 @@ class ResolverPinTest(unittest.TestCase):
         spec.loader.exec_module(self.old)
         stamped_source = old.replace('        "project": project,', '        "resolver": CODE_ID,\n        "project": project,')
         self.path.write_text(stamped_source)
-        self.stamped_blob = self.git('hash-object', '-w', 'scripts/resolve.py').strip()
+        self.git('add', '.')
+        self.commit('v1-stamped', '2026-01-20T00:00:00+00:00')
+        self.stamped_blob = self.git('hash-object', 'scripts/resolve.py').strip()
         self.path.write_text(source)
         self.git('add', '.')
         self.commit('v2', '2026-02-01T00:00:00+00:00')
@@ -54,6 +56,8 @@ class ResolverPinTest(unittest.TestCase):
         self.addCleanup(self.patch.stop)
         base.receipt._RESOLVERS.clear()
         self.addCleanup(base.receipt._RESOLVERS.clear)
+        base.receipt._HISTORY.clear()
+        self.addCleanup(base.receipt._HISTORY.clear)
         table = [('2026-01-01T00:00:00+00:00', self.blob),
                  ('2026-02-01T00:00:00+00:00', base.resolve.CODE_ID)]
         self.table_patch = patch.object(base.receipt, 'LEGACY_RESOLVERS', table)
@@ -144,12 +148,57 @@ class ResolverPinTest(unittest.TestCase):
             base.receipt.replay(stamped, [], base.POLICY)
 
     def test_exec_failure_and_missing_resolve(self):
-        for source in (b'raise SystemExit(3)', b'resolve = None'):
-            path = self.scripts / 'bad.py'
-            path.write_bytes(source)
-            blob = self.git('hash-object', '-w', 'scripts/bad.py').strip()
-            with self.assertRaisesRegex(base.receipt.Mismatch, '대조 불가'):
+        for source, reason in ((b'raise SystemExit(3)', r'\): 3$'), (b'resolve = None', 'resolve 함수가 없음')):
+            self.path.write_bytes(source)
+            self.git('add', '.')
+            self.commit('bad', '2026-03-01T00:00:00+00:00')
+            blob = self.git('hash-object', 'scripts/resolve.py').strip()
+            base.receipt._HISTORY.clear()
+            with self.assertRaisesRegex(base.receipt.Mismatch, '대조 불가.*' + reason):
                 base.receipt.resolver_for({'resolver': blob})
+
+    def test_blob_outside_resolver_history_is_not_executed(self):
+        marker = self.root / 'executed'
+        for name in ('resolve.py', 'other.py'):
+            # 같은 경로의 커밋되지 않은 blob, 다른 경로의 커밋된 blob 모두 이력이 아니다.
+            path = self.scripts / name
+            path.write_text('open(%r, "w").close()\ndef resolve(*a, **k):\n    return {}\n' % str(marker))
+            blob = self.git('hash-object', '-w', 'scripts/' + name).strip()
+            if name == 'other.py':
+                self.git('add', 'scripts/other.py')
+                self.commit('other', '2026-03-01T00:00:00+00:00')
+            self.git('checkout', '-q', '--', 'scripts/resolve.py')
+            base.receipt._HISTORY.clear()
+            stamped = copy.deepcopy(self.roster_no_burn)
+            stamped['resolver'] = blob
+            with self.assertRaisesRegex(base.receipt.Mismatch, '이력에 없음') as error:
+                base.receipt.replay(stamped, [], base.POLICY)
+            self.assertNotIsInstance(error.exception, base.receipt.EnvironmentUnverifiable)
+            self.assertFalse(marker.exists())
+            self.assertNotIn(blob, base.receipt._RESOLVERS)
+
+    def test_history_read_failure_is_environment(self):
+        stamped = copy.deepcopy(self.roster_no_burn)
+        stamped['resolver'] = self.stamped_blob
+        with patch.object(base.receipt.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(128, 'git')):
+            with self.assertRaises(base.receipt.EnvironmentUnverifiable):
+                base.receipt.resolver_for(stamped)
+        base.receipt._HISTORY.clear()
+        self.assertEqual(base.receipt.resolver_for(stamped).CODE_ID, self.stamped_blob)
+
+    def test_history_includes_merged_side_branch(self):
+        main = self.git('rev-parse', '--abbrev-ref', 'HEAD').strip()
+        self.git('checkout', '-q', '-b', 'side', 'HEAD~1')
+        self.path.write_text(self.path.read_text() + '\n# side\n')
+        self.git('add', '.')
+        self.commit('side', '2026-03-01T00:00:00+00:00')
+        side_blob = self.git('hash-object', 'scripts/resolve.py').strip()
+        self.git('checkout', '-q', main)
+        env = dict(os.environ, GIT_AUTHOR_DATE='2026-03-02T00:00:00+00:00', GIT_COMMITTER_DATE='2026-03-02T00:00:00+00:00')
+        self.git('merge', '-q', '-s', 'ours', '--no-edit', 'side', env=env)
+        self.assertNotEqual(self.git('hash-object', 'scripts/resolve.py').strip(), side_blob)
+        self.assertIn(side_blob, base.receipt.resolver_history(
+            lambda *a: subprocess.check_output(['git', '-C', str(self.scripts), *a]), str(self.scripts)))
 
     def test_validate_cli_unverifiable(self):
         r = copy.deepcopy(self.roster)
@@ -163,11 +212,13 @@ class ResolverPinTest(unittest.TestCase):
             code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
         self.assertEqual(code, 2)
         self.assertNotIn('error', json.loads(out.getvalue()))  # git ran, blob absent
+        base.receipt._HISTORY.clear()
         out = io.StringIO()
         with patch.object(base.receipt.subprocess, 'check_output', side_effect=FileNotFoundError), contextlib.redirect_stdout(out):
             code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out.getvalue())['error'], 'unverifiable')
+        base.receipt._HISTORY.clear()
         out = io.StringIO()
         with patch.object(base.receipt.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(128, 'git')), contextlib.redirect_stdout(out):
             code = base.receipt.main(['validate', '--manifest', str(manifest), '--receipt', str(receipt)])
