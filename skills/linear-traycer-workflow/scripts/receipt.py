@@ -3,8 +3,10 @@
 
     receipt.py validate --manifest runs/<id>/manifest.json --receipt runs/<id>/receipt.json
 
-명세의 `roster`와 `policy`는 발송 때 `preflight.py`가 돌려준 값이다. PR 상태나 Linear 상태는 보지 않는다.
-그 확인은 실행기가 한다. 종료 코드는 0 통과, 2 불일치(읽을 수 없는 입력 포함)다.
+명세의 `roster`와 `policy`는 발송 때 `preflight.py`가 돌려준 값이다. PR 상태나 Linear 상태 확인은
+실행기가 한다. inherited는 코드 변경 없이 앞 실행 head를 이어받은 기록이다. 영수증 경로의 부모의 부모(runs)에서
+앞 manifest·배정·영수증을 읽어 대조하며 at·policy_digest는 검사하지 않는다.
+종료 코드는 0 통과, 2 불일치(읽을 수 없는 입력 포함)다.
 """
 import argparse
 import datetime
@@ -141,13 +143,82 @@ def policy_for_digest(digest, known, index):
     raise Mismatch("대조 불가: fallback %d번의 정책 지문 %s를 찾을 수 없음" % (index, digest[:12]))
 
 
-def replay(roster, fallback, policy, current_policy=None):
-    """전환 기록을 순서대로 다시 계산한다. (마지막 배정, 구현이 실제로 돌고 있어야 하는 역할)을 돌려준다.
+def inherited_implementation(roster, entry, receipt, runs_dir, current_policy, visited):
+    """앞 실행의 배정과 영수증을 대조한다. 인계 간선은 최대 8개만 따라간다."""
+    previous = entry.get("from_run")
+    if (not isinstance(previous, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", previous)
+            or previous in (".", "..") or previous == (receipt or {}).get("run_id")):
+        raise Mismatch("inherited: from_run이 없거나 올바르지 않음")
+    if runs_dir is None or receipt is None:
+        raise Mismatch("대조 불가: 인계 runs 폴더 또는 이번 영수증 없음")
+    seen = set(visited) | {receipt.get("run_id")}
+    if previous in seen or len(visited) >= 8:
+        raise Mismatch("inherited: 순환 또는 깊이 상한 8 초과")
+
+    def read(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError) as exc:
+            raise Mismatch("대조 불가: 인계 파일 없음 또는 JSON 오류: %s" % path) from exc
+        except OSError as exc:
+            raise EnvironmentUnverifiable("대조 불가: 인계 파일을 읽을 수 없음: %s" % type(exc).__name__) from exc
+
+    try:
+        directory = os.path.join(runs_dir, previous)
+        manifest = read(os.path.join(directory, "manifest.json"))
+        assignment = manifest["issue_snapshot"]["policy_assignment"]
+        if not text(assignment):
+            raise Mismatch("대조 불가: 인계 배정 경로 없음")
+        before_manifest = read(assignment)
+        # exists()는 접근 오류를 숨길 수 있으므로 open으로 final 유무를 확인한다.
+        final_path = os.path.join(directory, "receipt.final.json")
+        try:
+            with open(final_path, encoding="utf-8") as f:
+                before = json.load(f)
+        except FileNotFoundError:
+            before = read(os.path.join(directory, "receipt.json"))
+        except ValueError as exc:
+            raise Mismatch("대조 불가: 인계 영수증 JSON 오류") from exc
+        except OSError as exc:
+            raise EnvironmentUnverifiable("대조 불가: 인계 영수증을 읽을 수 없음: %s" % type(exc).__name__) from exc
+        issue = receipt.get("issue_id")
+        if not text(issue) or issue != manifest["job"]["issue_id"] or ("issue_id" in before and issue != before["issue_id"]):
+            raise Mismatch("inherited: 앞 실행과 이슈가 다름")
+        previous_roster = before_manifest["roster"]
+        earlier = datetime.datetime.fromisoformat(previous_roster["inputs"]["now"])
+        later = datetime.datetime.fromisoformat(roster["inputs"]["now"])
+        if earlier.tzinfo is None or later.tzinfo is None or earlier >= later:
+            raise Mismatch("inherited: 앞 실행이 먼저 발송되지 않음")
+        if before.get("head_sha") is None:
+            raise Mismatch("대조 불가: 인계 앞 영수증에 head_sha 없음")
+        head, old_head = receipt.get("head_sha"), before["head_sha"]
+        if not (isinstance(head, str) and SHA.fullmatch(head) and isinstance(old_head, str)
+                and SHA.fullmatch(old_head) and head.lower() == old_head.lower()):
+            raise Mismatch("inherited: head_sha가 40자리가 아니거나 앞 실행과 다름")
+        previous_policy = dispatch_policy(before_manifest, previous_roster, current_policy)
+        records = before.get("fallback", [])
+        if not isinstance(records, list):
+            raise Mismatch("inherited: 앞 fallback이 목록이 아님")
+        _, actual, escalated = replay(previous_roster, records, previous_policy, current_policy,
+                                      runs_dir=runs_dir, receipt=before, _visited=tuple(visited) + (previous,))
+        if (not same_role(before["implement"], actual) or not same_role(receipt["implement"], actual)
+                or entry.get("to") != actual["family"]):
+            raise Mismatch("inherited: 앞 replay·앞 영수증·이번 구현 모델 또는 to가 다름")
+        return actual, escalated
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+        raise Mismatch("대조 불가: 인계 명세·배정·영수증 형식 오류: %s" % type(exc).__name__) from exc
+
+
+def replay(roster, fallback, policy, current_policy=None, *, runs_dir=None, receipt=None, _visited=()):
+    """전환 기록을 순서대로 다시 계산해 (마지막 배정, 실제 구현 역할, 상향 여부)를 돌려준다.
 
     구현의 상태는 하나만 추적한다. 기록의 reason이 "escalation"이면 리뷰 2회째의 상향이고
     "usage"이면 사용량 소진 전환이고, "night_window_end"이면 야간 구간이 끝나 중국 모델에서 주간 배정으로
     바꾼 것이다(기록의 at 시각으로 다시 계산하며 전환 횟수에 세지 않는다).
     기록이 그 시점의 실제 배정과 맞지 않으면 Mismatch다.
+    "inherited"는 앞 실행의 구현·상향 상태를 이어받고 actual을 고정한다. runs_dir와 receipt가 필요하며
+    재귀 인계는 8단계까지 대조한다. 반환은 (마지막 배정, 실제 구현 역할, 상향 여부) 3-튜플이다.
     발송 때 계약에 없던 at 재계산은 소급하지 않으며 inputs.burn 키 유무로 판별한다.
     """
     mod = resolver_for(roster)
@@ -169,11 +240,20 @@ def replay(roster, fallback, policy, current_policy=None):
             raise Mismatch("대조 불가(원장 버전 %s): 발송 배정 재현 실패" % mod.CODE_ID[:12])
     actual = current["roles"].get("implement")  # 구현이 지금 돌고 있는 역할
     escalated = False
+    inherited = False
     window_end = None  # (시각, 이전 구현 계열, 이전 배정, 새 지문, 이전 정책)
     for index, entry in enumerate(fallback, 1):
         if not isinstance(entry, dict):
             raise Mismatch("fallback %d번이 객체가 아님" % index)
         role, source, target, reason = entry.get("role"), entry.get("from"), entry.get("to"), entry.get("reason")
+        if reason == "inherited":
+            if index != 1 or role != "implement" or not text(source) or source != family_of(roster, "implement"):
+                raise Mismatch("inherited: 첫 줄의 implement와 이번 배정 from이어야 함")
+            if any(isinstance(item, dict) and item.get("role") == "implement" for item in fallback[1:]):
+                raise Mismatch("inherited: 뒤에 implement 전환이 있음")
+            actual, escalated = inherited_implementation(roster, entry, receipt, runs_dir, current_policy, _visited)
+            inherited = True
+            continue  # at·policy_digest는 정책 전환이 아니므로 검사하지 않는다
         if role not in FALLBACK_ROLES or reason not in ("usage", "escalation", "night_window_end", "burn_end", "policy_change"):
             raise Mismatch("fallback %d번의 role 또는 reason이 올바르지 않음" % index)
         if not actual:
@@ -243,7 +323,9 @@ def replay(roster, fallback, policy, current_policy=None):
             if changed:
                 policy = next_policy
             current = compute()
-            if escalated:
+            if inherited:
+                pass  # 완료된 앞 구현은 이번 리뷰 배정 재계산과 무관하다.
+            elif escalated:
                 # 이미 올린 구현은 주간 배정에서도 상향이 가능해야 유지된다(같은 계열 리뷰어면 구현을 올릴 수 없음).
                 up = current.get("escalation")
                 if not up or (role != "implement" and up["family"] != actual["family"]):
@@ -359,7 +441,7 @@ def skip_kind(reason):
     return "escalation_skipped"
 
 
-def blocked_escalation_skip(manifest, receipt, current_policy):
+def blocked_escalation_skip(manifest, receipt, current_policy, *, runs_dir=None):
     """blocked·cancelled 영수증용 점검. 상향을 건너뛰고 리뷰 상한까지 간 실행이면 사유, 아니면 None.
 
     실행기는 blocked 영수증을 원장으로 대조하지 않으므로, 운영 감시(factory-ops)가 이 함수로 찾아 알린다.
@@ -379,7 +461,7 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     roster = manifest["roster"]
     try:
         policy = dispatch_policy(manifest, roster, current_policy)
-        expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy, current_policy)
+        expected, _actual, escalated = replay(roster, receipt.get("fallback") or [], policy, current_policy, runs_dir=runs_dir, receipt=receipt)
     except (Mismatch, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % exc
     bad = round_heads_error(review)  # 차단은 마지막 리뷰 뒤에 head가 바뀌었을 수 있어 head_sha와 맞추지 않는다
@@ -393,7 +475,7 @@ def blocked_escalation_skip(manifest, receipt, current_policy):
     return escalation_skip(expected, escalated, review, receipt.get("head_sha"))
 
 
-def validate(manifest, receipt, current_policy):
+def validate(manifest, receipt, current_policy, *, runs_dir=None):
     """(통과 여부, 사유 목록, 참고). roster 키가 아예 없는 옛 명세는 대조하지 않고 통과시킨다."""
     if not isinstance(manifest, dict) or not isinstance(receipt, dict):
         return False, ["명세 또는 영수증이 객체가 아님"], None
@@ -402,7 +484,7 @@ def validate(manifest, receipt, current_policy):
     if receipt.get("status") != "completed":
         return True, [], "not_a_completed_receipt"
     try:
-        reasons = compare(manifest, receipt, current_policy)
+        reasons = compare(manifest, receipt, current_policy, runs_dir=runs_dir)
     except EnvironmentUnverifiable as exc:
         reasons = [EnvironmentReason(str(exc))]
     except Mismatch as exc:
@@ -412,7 +494,7 @@ def validate(manifest, receipt, current_policy):
     return not reasons, reasons, None
 
 
-def compare(manifest, receipt, current_policy):
+def compare(manifest, receipt, current_policy, *, runs_dir=None):
     roster = manifest["roster"]
     if not isinstance(roster, dict) or roster.get("lane") not in LANE_RANK or not isinstance(roster.get("roles"), dict):
         raise Mismatch("명세의 roster가 올바르지 않음")
@@ -439,13 +521,13 @@ def compare(manifest, receipt, current_policy):
     fallback = receipt.get("fallback", [])
     if not isinstance(fallback, list):
         raise Mismatch("fallback이 목록이 아님")
-    expected, actual, escalated = replay(roster, fallback, policy, current_policy)
+    expected, actual, escalated = replay(roster, fallback, policy, current_policy, runs_dir=runs_dir, receipt=receipt)
     roles = expected["roles"]
 
     # 구현은 전환 기록을 따라간 끝의 역할과 정확히 같아야 한다. 상향도 기록이 있어야 인정한다.
     if not same_role(implement, actual):
         reasons.append("구현 모델이 배정(전환 기록 반영)과 다름: %s/%s" % (implement["family"], implement["model"]))
-    if escalated and (type(review.get("rounds")) is not int or review["rounds"] < 2):
+    if escalated and any(e.get("reason") == "escalation" for e in fallback) and (type(review.get("rounds")) is not int or review["rounds"] < 2):
         reasons.append("구현 상향은 리뷰 2회째부터인데 리뷰 횟수가 2회 미만")
     bad = round_heads_error(review, receipt.get("head_sha"))
     if bad:
@@ -502,12 +584,14 @@ def main(argv=None):
         with open(args.receipt, encoding="utf-8") as f:
             receipt = json.load(f)
         if args.command == "blocked-escalation":
-            reason = blocked_escalation_skip(manifest, receipt, resolver.load_policy(args.policy))
+            reason = blocked_escalation_skip(manifest, receipt, resolver.load_policy(args.policy),
+                                             runs_dir=os.path.dirname(os.path.dirname(os.path.abspath(args.receipt))))
             json.dump({"skipped": bool(reason), "kind": skip_kind(reason), "reason": reason},
                       sys.stdout, ensure_ascii=False, indent=2)
             sys.stdout.write("\n")
             return 2 if reason else 0
-        ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy))
+        ok, reasons, note = validate(manifest, receipt, resolver.load_policy(args.policy),
+                                     runs_dir=os.path.dirname(os.path.dirname(os.path.abspath(args.receipt))))
     except (OSError, ValueError) as exc:
         # 판정이 아니라 입력을 못 읽은 것이다. 운영 감시가 영수증 거부와 구분하도록 error를 붙인다.
         ok, reasons, note = False, ["명세·영수증·정책을 읽을 수 없음: %s" % type(exc).__name__], None

@@ -84,14 +84,14 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 재개 실행(`agent-resume`)은 같은 PR의 앞 실행을 잇는다.
 
 - `rounds`와 `round_heads`는 같은 PR에서 이어 센다. 앞 실행 영수증의 값을 이어 적는다. 그래서 차단·취소 영수증에도 `round_heads`를 남긴다. 앞 영수증에 `round_heads`가 없으면 PR에 게시된 회차별 리뷰(각 회차는 실제 SHA를 적어 게시한다)에서 채운다. 채울 수 없으면 적지 않는다. 그러면 3회째 이후 상향 기록이 필요하다.
-- 예외: 앞 실행이 리뷰 상한(`blocked_kind: "review_limit"`)으로 끝났고 오너가 재개를 지시했으면(병합기 `owner-resume`, 이슈의 승인 댓글) 그 지시가 새 상한을 준 것이다. 이번 실행은 `rounds`와 `round_heads`를 1회째부터 다시 센다. 원장은 실행마다 받은 배정의 `limits.review_rounds`로 대조하기 때문이다. 상향 상태도 새로 시작한다. 구현은 새 배정의 `roles.implement`로 하고, 앞 실행의 상향을 다시 적지 않는다. 이번 실행에서 다시 2회째 지적을 고치게 되면 그때 상향한다. 아래 상향 재기록은 이어 세는 재개에만 해당한다. 오너 지시 없이 재개된 실행(운영자 `agent-resume`, 기준 브랜치 실패 뒤 재개 등)은 이어 센다.
-- 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 앞 실행의 전환은 이번 배정과 무관하다.
+- 예외: 앞 실행이 리뷰 상한(`blocked_kind: "review_limit"`)으로 끝났고 오너가 재개를 지시했으면(병합기 `owner-resume`, 이슈의 승인 댓글) 그 지시가 새 상한을 준 것이다. 이번 실행은 `rounds`와 `round_heads`를 1회째부터 다시 센다. 원장은 실행마다 받은 배정의 `limits.review_rounds`로 대조하기 때문이다. 상향 상태도 새로 시작한다. 새로 구현할 때는 새 배정의 `roles.implement`로 하고, 앞 실행의 상향을 다시 적지 않는다. 이번 실행에서 다시 2회째 지적을 고치게 되면 그때 상향한다. 아래 상향 재기록은 이어 세는 재개에만 해당한다. 오너 지시 없이 재개된 실행(운영자 `agent-resume`, 기준 브랜치 실패 뒤 재개 등)은 이어 센다.
+- 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 다시 적는 escalation의 `at`은 **이번 실행이 상향 모델에 처음 위임한 배정의 `inputs.now`**다. 앞 실행의 `at`을 복사하지 않는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 코드를 바꾸지 않고(수정·main 병합도 없음) 앞 실행의 최종 head를 그대로 이어받아 검증·리뷰만 했다면, 오너 재개를 포함해 `fallback` 첫 줄에 `{"role": "implement", "from": "<이번 roles.implement 계열>", "to": "<이어받은 계열>", "reason": "inherited", "from_run": "<앞 run_id>"}`를 적는다. 뒤에 implement 줄을 적지 않고 `at`·`policy_digest`도 적지 않는다. 같은 이슈의 먼저 발송된 실행이어야 하며, 원장이 앞 manifest의 배정 경로와 영수증을 재생해 구현 모델·상향 상태와 동일한 40자리 `head_sha`를 대조한다. 앞 영수증에 head가 없으면 인계할 수 없다. 이번 실행이 코드를 바꿨으면 inherited를 쓰지 않고 실제 구현 모델을 기록한다.
 
 `fallback`의 선택 필드 `policy_digest`는 그 기록의 `to`를 계산한 정책 지문이다. 소진·야간 종료·태우기 종료가 아닐 때 정책 변경으로 배정이 바뀌면 `reason: "policy_change"`와 `at`, `policy_digest`를 기록하며 전환 횟수에 세지 않는다.
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
 
-`fallback`은 완료 영수증만의 필드가 아니다. 차단(`blocked`)·취소(`cancelled`) 영수증도 그때까지 일어난 전환과 상향을 같은 형식으로 남긴다. 차단 사유가 리뷰 상한이 아니어도(기준 브랜치 실패, 선행 이슈 대기, 오너 결정 등) 마찬가지다. `from`·`to`에는 모델 이름이 아니라 계열(`policy.json`의 `families` 키, 예: `codex`)을 적고 `role`을 빠뜨리지 않는다. 기록이 없거나 형식이 틀리면 평가기(factory-eval)가 상향 모델로 돈 구현 세션을 '상향 기록 누락' 또는 판정 불가로 잡는다 (JAY-598·639·644, 2026-11-30).
+`fallback`은 완료 영수증만의 필드가 아니다. 차단(`blocked`)·취소(`cancelled`) 영수증도 PR head가 있으면 `head_sha`(40자리)를 적는다. 다음 재개 실행이 이어받을 근거다. 그때까지 일어난 전환과 상향을 같은 형식으로 남긴다. 차단 사유가 리뷰 상한이 아니어도(기준 브랜치 실패, 선행 이슈 대기, 오너 결정 등) 마찬가지다. `from`·`to`에는 모델 이름이 아니라 계열(`policy.json`의 `families` 키, 예: `codex`)을 적고 `role`을 빠뜨리지 않는다. 기록이 없거나 형식이 틀리면 평가기(factory-eval)가 상향 모델로 돈 구현 세션을 '상향 기록 누락' 또는 판정 불가로 잡는다 (JAY-598·639·644, 2026-11-30).
 
 ```json
 {"implement": {"family": "claude", "model": "sonnet", "session_id": "..."},
@@ -104,14 +104,15 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 
 | 대조 | 통과 조건 |
 | --- | --- |
-| 구현 모델 | 전환 기록을 따라간 끝의 모델과 정확히 같음. 기록이 없으면 배정된 모델. 올린 모델은 `escalation` 기록이 있고 리뷰가 2회 이상일 때만 인정 |
+| 구현 모델 | 전환 기록을 따라간 끝의 모델과 정확히 같음. 기록이 없으면 배정된 모델. 올린 모델은 `escalation` 기록이 있고 리뷰가 2회 이상이거나 `inherited`로 앞 실행의 상향을 대조했을 때 인정 |
 | 리뷰 모델 | 배정된 리뷰어와 같음 |
 | 전환 | `fallback`을 순서대로 다시 계산한다. 각 기록의 `from`이 그 시점에 실제로 돌던 계열이고 `to`가 다시 계산한 배정이어야 한다. 사용량 전환 횟수는 상한에 포함된다. 올린 뒤의 구현 전환은 다시 계산한 상향 대상으로만 갈 수 있고, 갈 곳이 없으면 완료가 아니라 대기다 |
+| 전환(인계) | `inherited`는 첫 implement 줄로만 기록하며 앞 실행의 동일 head·구현 모델·상향 상태를 대조한다. 리뷰 배정은 이번 실행을 따른다 |
 | 같은 계열 리뷰 | 배정이 `same_family`를 허용했고 영수증에도 `same_family: true`가 있음 |
 | 실행 모델 확인 | `verified_from_transcript`가 참. Claude 별칭만 확인됐으면 `alias_only: true`를 적으며 최종 줄이 L이 아닐 때만 인정 |
 | 리뷰 세션 | 구현 세션과 다른 `session_id` |
 | 리뷰 횟수 | `limits.review_rounds` 이하이고 미해결 유효 지적 0건. 상한을 넘겼으면 완료가 아니라 차단으로 넘긴다 |
-| 상향 | 리뷰가 3회 이상이고 올릴 대상이 있으면 `escalation` 기록이 있어야 한다. 단 `round_heads`에서 3회째 이후 head가 모두 2회째와 같으면 요구하지 않는다. `round_heads`가 있으면 길이가 `rounds`와 같고 모두 40자리 SHA이며 마지막이 `head_sha`와 같아야 한다 |
+| 상향 | 리뷰가 3회 이상이고 올릴 대상이 있으면 `escalation` 기록 또는 `inherited`로 대조한 앞 실행의 상향 상태가 있어야 한다. 단 `round_heads`에서 3회째 이후 head가 모두 2회째와 같으면 요구하지 않는다. `round_heads`가 있으면 길이가 `rounds`와 같고 모두 40자리 SHA이며 마지막이 `head_sha`와 같아야 한다 |
 | 줄 | 명세의 줄과 같거나 높음 |
 
 종료 코드는 0 통과, 2 불일치다. 형식이 틀리거나 읽을 수 없는 입력도 2다. PR 상태·head·Linear 상태는 이 스크립트가 보지 않고 실행기가 확인한다. `roster` 키가 아예 없는 명세(이 규칙 전에 발송된 실행)와 완료가 아닌 영수증은 대조하지 않고 통과시킨다. 명세에 `policy`가 없으면 현재 정책이 발송 때와 같을 때만 대조한다.
