@@ -232,12 +232,27 @@ def inherited_implementation(roster, entry, receipt, runs_dir, current_policy, v
         records = before.get("fallback", [])
         if not isinstance(records, list):
             raise Mismatch("inherited: 앞 fallback이 목록이 아님")
+        if "implement" not in before:
+            # D61(JAY-727): D61 전 계약은 차단·취소 영수증에 implement를 요구하지 않았다. 그 head를 그 실행이
+            # 직접 썼다고 볼 수 있을 때만 앞 fallback 재생 결과(기록이 없으면 배정 구현 모델)를 앞 구현으로 본다.
+            # 재개 실행(job.resume_pr)은 남의 head를 코드 변경 없이 이어받았을 수 있으므로, 그 영수증이 inherited로
+            # 시작해 체인으로 대조될 때만 인정한다.
+            first = records[0] if records else None
+            chained = isinstance(first, dict) and first.get("reason") == "inherited"
+            if before.get("status") not in ("blocked", "cancelled"):
+                raise Mismatch("대조 불가: 인계 앞 영수증에 implement 없음(차단·취소 영수증이 아님)")
+            if manifest["job"].get("resume_pr") and not chained:
+                raise Mismatch("대조 불가: 인계 앞 영수증에 implement 없음. 앞 실행이 재개 실행이라 그 head를 "
+                               "구현한 모델을 배정으로 대신할 수 없음. from_run은 그 head를 구현한 실행이어야 함")
         rounds = (before.get("review") or {}).get("rounds")
         if type(rounds) is int:
             review_rounds[0] = max(review_rounds[0], rounds)
         _, actual, escalated = replay(previous_roster, records, previous_policy, current_policy,
                                       runs_dir=runs_dir, receipt=before, _visited=tuple(visited) + (previous,), _review_rounds=review_rounds)
-        if (not same_role(before["implement"], actual) or not same_role(receipt["implement"], actual)
+        # implement가 없는 앞 영수증은 위에서 허용 범위를 확인했다. 이번 영수증(receipt)이 차단 영수증이거나
+        # 체인 중간이면 implement가 없을 수 있고, 완료 영수증의 implement는 compare가 따로 대조한다.
+        if (("implement" in before and not same_role(before["implement"], actual))
+                or ("implement" in receipt and not same_role(receipt["implement"], actual))
                 or entry.get("to") != actual["family"]):
             raise Mismatch("inherited: 앞 replay·앞 영수증·이번 구현 모델 또는 to가 다름")
         if escalated and review_rounds[0] < 2:

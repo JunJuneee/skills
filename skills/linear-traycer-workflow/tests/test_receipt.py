@@ -636,13 +636,16 @@ class InheritedReceiptTest(unittest.TestCase):
                        fallback=[{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "A"}])
         self.save("A", self.old, self.before)
 
-    def save(self, name, r, rc, final=True):
+    def save(self, name, r, rc, final=True, resume_pr=None):
         import json
         directory = self.runs / name
         directory.mkdir(exist_ok=True)
         assignment = directory / "assignment.json"
         assignment.write_text(json.dumps({"roster": r, "policy": POLICY}))
-        (directory / "manifest.json").write_text(json.dumps({"job": {"issue_id": "JAY-1", "run_id": name}, "issue_snapshot": {"policy_assignment": str(assignment)}}))
+        job = {"issue_id": "JAY-1", "run_id": name}
+        if resume_pr:
+            job["resume_pr"] = resume_pr
+        (directory / "manifest.json").write_text(json.dumps({"job": job, "issue_snapshot": {"policy_assignment": str(assignment)}}))
         (directory / ("receipt.final.json" if final else "receipt.json")).write_text(json.dumps(rc))
 
     def check(self, rc=None, current=None):
@@ -709,6 +712,63 @@ class InheritedReceiptTest(unittest.TestCase):
         self.assertIn("앞 영수증에 head_sha 없음", self.check()[1][0])
         self.save("A", self.old, self.before, final=True)
         self.assertTrue(self.check()[0])
+
+    def test_prior_blocked_receipt_without_implement(self):
+        # D61(JAY-727): D61 전 차단 영수증은 implement 없이 head_sha·fallback만 남겼다.
+        base = {k: self.old["roles"]["implement"][k] for k in ("family", "model")}
+        blocked = done(self.old, run_id="A", issue_id="JAY-1", status="blocked", head_sha=self.H, fallback=[])
+        del blocked["implement"], blocked["review"]
+        rc = copy.deepcopy(self.rc)
+        rc["implement"] = dict(base, session_id="impl-1")
+        rc["review"].update(rounds=1, round_heads=[self.H])
+        self.save("A", self.old, blocked)
+        self.assertEqual(self.check(rc)[:2], (True, []))
+        # fallback 키가 없어도(전환 없음) 배정 구현 모델로 본다.
+        self.save("A", self.old, {k: v for k, v in blocked.items() if k != "fallback"})
+        self.assertTrue(self.check(rc)[0])
+        # 배정과 다른 모델을 이어받았다고 적으면 거부한다.
+        self.save("A", self.old, blocked)
+        self.rejected("구현 모델 또는 to가 다름", dict(rc, implement=dict(self.up, session_id="impl-1")))
+        # 앞 차단 영수증의 상향 기록은 재생해 상향 구현으로 본다.
+        raised = dict(blocked, review={"rounds": 2}, fallback=self.before["fallback"])
+        self.save("A", self.old, raised)
+        self.assertTrue(self.check(dict(rc, implement=dict(self.up, session_id="impl-1"),
+                                        review=self.rc["review"]))[0])
+        self.rejected("구현 모델 또는 to가 다름", rc)
+        # 취소 영수증도 같다. 완료 영수증에 implement가 없으면 거부한다.
+        self.save("A", self.old, dict(blocked, status="cancelled"))
+        self.assertTrue(self.check(rc)[0])
+        self.save("A", self.old, dict(blocked, status="completed"))
+        self.rejected("차단·취소 영수증이 아님", rc)
+        # 재개 실행의 차단 영수증은 남의 head를 이어받았을 수 있어 배정으로 대신하지 않는다.
+        self.save("A", self.old, blocked, resume_pr="https://github.com/o/r/pull/1")
+        self.rejected("앞 실행이 재개 실행", rc)
+
+    def test_resumed_blocked_receipt_without_implement_chains(self):
+        # 재개 실행이 코드 변경 없이 차단으로 끝나며 inherited를 남겼으면 implement가 없어도 체인으로 대조한다.
+        base = {k: self.old["roles"]["implement"][k] for k in ("family", "model")}
+        first = done(self.old, run_id="A", issue_id="JAY-1", status="blocked", head_sha=self.H, fallback=[])
+        del first["implement"], first["review"]
+        self.save("A", self.old, first)
+        middle = {"run_id": "B", "issue_id": "JAY-1", "status": "blocked", "head_sha": self.H,
+                  "fallback": [{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "A"}]}
+        self.save("B", self.new, middle, resume_pr="https://github.com/o/r/pull/1")
+        later = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
+        third = done(later, run_id="C", issue_id="JAY-1", head_sha=self.H, implement=dict(base, session_id="impl-1"),
+                     review={"rounds": 1, "round_heads": [self.H]},
+                     fallback=[{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "B"}])
+        self.assertEqual(self.check(third, later)[:2], (True, []))
+        # 앞 실행(A)에서 바로 이어받아도 된다.
+        third["fallback"][0]["from_run"] = "A"
+        self.assertTrue(self.check(third, later)[0])
+        # inherited 없이 끝난 재개 차단 영수증(JAY-727의 두 번째 실행 모양)에서는 이어받을 수 없다.
+        self.save("B", self.new, dict(middle, fallback=[]), resume_pr="https://github.com/o/r/pull/1")
+        third["fallback"][0]["from_run"] = "B"
+        self.rejected("앞 실행이 재개 실행", third, later)
+        # 차단 영수증 점검(blocked-escalation)도 implement 없는 inherited 차단 영수증에서 형식 오류를 내지 않는다.
+        self.assertIsNone(receipt.blocked_escalation_skip(
+            {"roster": self.new, "policy": POLICY}, dict(middle, review={"rounds": 3, "round_heads": [self.H] * 3}),
+            POLICY, runs_dir=self.runs))
 
     def test_two_hops_cycle_and_depth(self):
         self.save("B", self.new, dict(self.rc, status="blocked"))
