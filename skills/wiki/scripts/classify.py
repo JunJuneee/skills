@@ -239,7 +239,11 @@ def classify(root, pending, classes, domains_cfg, runner_factory, template, warn
         if isinstance(result.get("cost"), (int, float)):
             stats["cost_usd"] = round(stats["cost_usd"] + result["cost"], 4)
         if not result.get("ok"):
-            warnings.append("prompt_classify_failed:%s" % (result.get("reason") or "llm_error"))
+            code = result.get("reason") or "llm_error"
+            status = (result.get("detail") or {}).get("api_error_status")
+            if isinstance(status, int) and not isinstance(status, bool):
+                code = "%s:%d" % (code, status)
+            warnings.append("prompt_classify_failed:%s" % code)
             break
         # An id with no usable answer is not stored: it is asked again next run.
         answers = _answers((result.get("structured") or {}).get("items"), ids)

@@ -363,19 +363,14 @@ class Tools(object):
     def composio(self, slug, data, account=None):
         if not self.composio_bin:
             raise CollectError("composio_missing", "composio")
-        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
-        try:
-            with handle:
-                json.dump(data, handle)
-            argv = [self.composio_bin, "execute", slug, "-d", "@%s" % handle.name]
-            if account:
-                argv += ["--account", account]
-            _code, out = self._run(argv)
-        finally:
-            try:
-                os.unlink(handle.name)
-            except OSError:
-                pass
+        # The JSON goes inline as one argv item (no shell). composio 0.6
+        # refuses `-d @file` for a file outside the current folder and
+        # prints a notice instead of JSON, which read as composio_invalid
+        # on every run (the temp file lived in $TMPDIR).
+        argv = [self.composio_bin, "execute", slug, "-d", json.dumps(data, ensure_ascii=False)]
+        if account:
+            argv += ["--account", account]
+        _code, out = self._run(argv)
         try:
             result = json.loads(out)
             # A large response comes back as a path to a file.
