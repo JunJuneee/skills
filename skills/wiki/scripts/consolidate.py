@@ -1553,7 +1553,7 @@ def _plan_groups_public(groups):
 
 
 def consolidate(root, environ=None, now=None, runner=None, rules_path=None, mode=MODE_NORMAL,
-                domain=None, max_groups=None, scheduled=False):
+                domain=None, max_groups=None, scheduled=False, isolation=None):
     """Run consolidate once. Returns the report (the full one; print
     public_report of it). Raises LockBusy when absorb or another
     consolidate holds the lock (plan takes no lock) and
@@ -1572,12 +1572,13 @@ def consolidate(root, environ=None, now=None, runner=None, rules_path=None, mode
         raise common.WikiError("not_initialized", "%s is not a wiki; run wiki init" % root)
     rules_path = rules_path or absorb.default_rules_path(environ)
     if mode == MODE_PLAN:
-        return _plan(root, environ, now, rules_path, domain, max_groups)
+        return _plan(root, environ, now, rules_path, domain, max_groups, isolation)
     with common.wiki_lock(root):
         absorb.write_running_marker(root, now, RUNNING_FILE)
         try:
             return _run(root, environ, now, runner, rules_path, mode, domain, max_groups,
-                        scheduled)
+                        scheduled, isolation if isolation is not None
+                        else (absorb.rules_isolation if runner is None else None))
         except Exception as exc:
             report = new_report(mode, scheduled)
             report["status"] = STATUS_FAILED
@@ -1590,17 +1591,19 @@ def consolidate(root, environ=None, now=None, runner=None, rules_path=None, mode
             absorb.remove_running_marker(root, RUNNING_FILE)
 
 
-def _refused_domains(report, environ, rules_path, root, domains_cfg):
+def _refused_domains(report, environ, rules_path, root, domains_cfg, settings=None,
+                     isolation=None):
     """(domains whose pages are no candidates, foreign rules count):
     personal while foreign user rules exist (absorb.foreign_user_rules).
     Its groups would only refuse with user_rules_unisolated, so they must
     not take the run's group slots (the same ones would come back first
     every week). Adds user_rules_present:<n>."""
     terms = verify.Terms(domains_cfg.get("work_terms", []))
-    count = absorb.foreign_user_rules(environ, rules_path, root, terms)
+    count = absorb.gate_foreign_rules(
+        root, settings or {}, environ, report,
+        absorb.foreign_user_rules(environ, rules_path, root, terms), isolation)
     if not count:
         return (), 0
-    report["warnings"].append("user_rules_present:%d" % count)
     return ("personal",), count
 
 
@@ -1612,14 +1615,18 @@ def _note_refused(report, plan):
     return bool(plan["refused"]) and not plan["groups"]
 
 
-def _plan(root, environ, now, rules_path, domain, max_groups):
+def _plan(root, environ, now, rules_path, domain, max_groups, isolation=None):
     report = new_report(MODE_PLAN)
     report["run_id"] = common.make_run_id(now)
     report["domain"] = domain
     try:
         domains_cfg, settings, sources = _setup(root)
         base = verify.head_sha(root)
-        refuse, _count = _refused_domains(report, environ, rules_path, root, domains_cfg)
+        # --plan is free: it reads a kept probe result and never measures.
+        refuse, _count = _refused_domains(
+            report, environ, rules_path, root, domains_cfg, settings,
+            isolation if isolation is not None else (
+                lambda r, st, env: absorb.rules_isolation(r, st, env, cached_only=True)))
         plan = select_groups(root, settings, domains_cfg, sources, load_state(root), base,
                              domain, max_groups, refuse)
     except common.WikiError as exc:
@@ -1653,14 +1660,16 @@ def _candidates(plan):
     return out
 
 
-def _run(root, environ, now, runner, rules_path, mode, domain, max_groups, scheduled):
+def _run(root, environ, now, runner, rules_path, mode, domain, max_groups, scheduled,
+         isolation=None):
     report = new_report(mode, scheduled)
     report["run_id"] = common.make_run_id(now)
     report["domain"] = domain
     try:
         domains_cfg, settings, sources = _setup(root)
         base = verify.head_sha(root)
-        refuse, foreign = _refused_domains(report, environ, rules_path, root, domains_cfg)
+        refuse, foreign = _refused_domains(report, environ, rules_path, root, domains_cfg,
+                                           settings, isolation)
         plan = select_groups(root, settings, domains_cfg, sources, load_state(root), base,
                              domain, max_groups, refuse)
     except common.WikiError as exc:

@@ -198,6 +198,111 @@ def foreign_user_rules(environ, rules_path=None, root=None, terms=None):
     return count
 
 
+# ---------------------------------------------------------------------------
+# User rules isolation, measured per claude binary (dev:rules_isolation_probe)
+# ---------------------------------------------------------------------------
+
+ISOLATION_FILE = "isolation-probe.json"
+ISOLATED = "isolated"
+
+
+def _file_sha(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def isolation_key(claude_path):
+    """What a probe result is valid for: the resolved claude binary (its
+    realpath names the version, its size and mtime catch an in-place
+    update), the probe script and the argv absorb builds. A change in any
+    of them means the earlier measurement says nothing."""
+    real = os.path.realpath(claude_path)
+    st = os.stat(real)
+    probe = os.path.join(SCRIPTS_DIR, "isolation_probe.py")
+    argv = build_argv("<claude>", "<staging>", "<model>", 0, "<schema>")
+    return {
+        "claude": real,
+        "size": st.st_size,
+        "mtime": int(st.st_mtime),
+        "probe_sha": _file_sha(probe)[:16],
+        "argv_sha": hashlib.sha256("\0".join(argv).encode("utf-8")).hexdigest()[:16],
+    }
+
+
+def read_isolation(root):
+    path = os.path.join(common.state_dir(root), ISOLATION_FILE)
+    try:
+        data = common.load_json_file(path)
+    except common.WikiError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def rules_isolation(root, settings, environ, measure=None, cached_only=False):
+    """Whether user rules stay hidden from the absorb LLM for the claude
+    this run uses: "isolated", "leak", "inconclusive", "unverified" (no
+    claude to measure, or cached_only with no matching record) or
+    "probe_failed".
+
+    The answer is scripts/isolation_probe.py's own measurement (a local
+    fake API server, no login, no cost, ~2 s): canaries planted in a temp
+    HOME's CLAUDE.md, rules (nested and symlinked) and auto-memory, read by
+    build_argv + llm_env unchanged, and a positive control that must see
+    them. A conclusive result is kept in .state/isolation-probe.json under
+    isolation_key, so each claude update is measured once, the first time a
+    run needs it. Inconclusive results are not kept (measured again next
+    run)."""
+    try:
+        claude = resolve_claude(settings, environ)
+        key = isolation_key(claude)
+    except (common.WikiError, OSError):
+        return "unverified"
+    record = read_isolation(root)
+    if record and record.get("key") == key and record.get("result") in (ISOLATED, "leak"):
+        return record["result"]
+    if cached_only:
+        return "unverified"
+    if measure is None:
+        import isolation_probe
+        measure = isolation_probe.measure
+    try:
+        report = measure(claude)
+        result = report.get("result") if isinstance(report, dict) else None
+    except Exception:
+        return "probe_failed"
+    if result not in (ISOLATED, "leak", "inconclusive"):
+        return "probe_failed"
+    if result in (ISOLATED, "leak"):
+        try:
+            common.atomic_write_text(
+                os.path.join(common.state_dir(root), ISOLATION_FILE),
+                common.dumps_json({"key": key, "result": result,
+                                   "version": os.path.basename(key["claude"])}), mode=0o600)
+        except (common.WikiError, IOError, OSError):
+            pass
+    return result
+
+
+def gate_foreign_rules(root, settings, environ, report, count, isolation=None):
+    """The count personal batches refuse on (user_rules_unisolated). With
+    foreign rules present, a measured "isolated" for this claude lets them
+    run: the guard exists for the day a claude update starts loading user
+    rules, and the probe is what tells that day apart. isolation: None
+    skips the measurement (tests with an injected runner keep the plain
+    refusal); otherwise a callable(root, settings, environ) -> result."""
+    if not count:
+        return 0
+    report["warnings"].append("user_rules_present:%d" % count)
+    if isolation is None:
+        return count
+    result = isolation(root, settings, environ)
+    report["warnings"].append("user_rules_isolation:%s" % result)
+    return 0 if result == ISOLATED else count
+
+
 def _sha256_text(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -311,6 +416,32 @@ def build_classify_argv(claude_path, model, budget, schema_text):
     ]
 
 
+LLM_DETAIL_CHARS = 300
+
+
+def llm_error_detail(data, proc):
+    """Why claude -p ended in an error, for .state only (failure.json,
+    last-report.json): subtype, exit code, api_error_status, turns,
+    duration and the head of the result text (an API error message such as
+    "API Error: 529 ..." or a usage-limit notice). Without this an
+    llm_error said nothing about whether to retry, wait or fix. The text
+    is redacted where it is written, never printed to the session."""
+    detail = collections.OrderedDict()
+    detail["subtype"] = data.get("subtype")
+    detail["exit"] = proc.returncode
+    for key in ("api_error_status", "num_turns", "duration_ms", "duration_api_ms"):
+        if data.get(key) is not None:
+            detail[key] = data.get(key)
+    text = data.get("result")
+    if isinstance(text, str) and text.strip():
+        detail["result_head"] = " ".join(text.split())[:LLM_DETAIL_CHARS]
+    errors = data.get("errors")
+    if isinstance(errors, list) and errors:
+        detail["errors_head"] = " ".join(" ".join(str(e) for e in errors).split())[
+            :LLM_DETAIL_CHARS]
+    return detail
+
+
 def parse_claude_output(stdout):
     """The single JSON result of --output-format json (last JSON line)."""
     text = stdout.decode("utf-8", "replace").strip()
@@ -380,7 +511,7 @@ class ClaudeRunner(object):
         if data.get("subtype") == "error_max_budget_usd":
             result.update(ok=False, reason="budget_exceeded")
         elif data.get("is_error") or data.get("subtype") != "success" or proc.returncode != 0:
-            result.update(ok=False, reason="llm_error")
+            result.update(ok=False, reason="llm_error", detail=llm_error_detail(data, proc))
         elif not isinstance(data.get("structured_output"), dict):
             result.update(ok=False, reason="llm_output_invalid")
         else:
@@ -833,6 +964,10 @@ def retain_failed_batch(ctx, batch, outcome, pre, result=None):
             info["problems"].append(code + sep + redact.redact(detail, allow, known).text)
         info["sources"] = [source.get("id") for source in batch["sources"]]
         info["files"] = files
+        detail = (result or {}).get("detail")
+        if detail:
+            info["llm_error"] = json.loads(redact.redact(
+                json.dumps(detail, ensure_ascii=False), allow, known).text)
         structured = (result or {}).get("structured")
         if structured is not None:
             info["structured_output"] = json.loads(redact.redact(
@@ -892,6 +1027,11 @@ def run_batch(ctx, batch, record):
         if staging_problems:
             raise verify.BatchFailure(["staging_modified:%s" % p for p in staging_problems])
         if not result.get("ok"):
+            if result.get("detail"):
+                # .state/last-report.json only (public_report drops it).
+                outcome["llm_error"] = json.loads(redact.redact(
+                    json.dumps(result["detail"], ensure_ascii=False),
+                    verify.scan_allow(wt, ctx["domains"])).text)
             raise verify.BatchFailure([result.get("reason") or "llm_error"])
         output = verify.normalize_output(result.get("structured"), wt, batch)
         # Two things the LLM cannot do reliably, done here before verify:
@@ -1161,7 +1301,7 @@ def prompt_classifier(environ):
 
 
 def absorb(root, environ=None, paths=None, now=None, runner=None, rules_path=None,
-           scheduled=False, fs_root="/", remote_fn=None, classifier=None):
+           scheduled=False, fs_root="/", remote_fn=None, classifier=None, isolation=None):
     """Run absorb once. Returns the report dict (also summarized in
     .state/last-absorb). Raises LockBusy when another absorb holds the lock
     and WikiError(not_initialized) for a missing wiki."""
@@ -1174,7 +1314,7 @@ def absorb(root, environ=None, paths=None, now=None, runner=None, rules_path=Non
         try:
             return _run(root, environ, paths, now, runner,
                         rules_path or default_rules_path(environ), scheduled, fs_root, remote_fn,
-                        classifier)
+                        classifier, isolation)
         except Exception as exc:
             # Whatever raised after the lock, `status` must not keep showing
             # the previous run's line: record a failed run, then re-raise
@@ -1238,7 +1378,7 @@ def read_running_marker(root, name=RUNNING_FILE):
 
 
 def _run(root, environ, paths, now, runner, rules_path, scheduled, fs_root, remote_fn,
-         classifier=None):
+         classifier=None, isolation=None):
     report = new_report()
     report["scheduled"] = bool(scheduled)
     report["rules_path"] = rules_path
@@ -1273,11 +1413,12 @@ def _run(root, environ, paths, now, runner, rules_path, scheduled, fs_root, remo
                "domains": domains_cfg,
                "working_sources": copy.deepcopy(prepare.load_sources(root)), "run_sources": [],
                "runner": runner, "runner_error": None, "private": {},
-               "foreign_rules": foreign_user_rules(
-                   environ, rules_path, root,
-                   verify.Terms(domains_cfg.get("work_terms", [])))}
-        if ctx["foreign_rules"]:
-            report["warnings"].append("user_rules_present:%d" % ctx["foreign_rules"])
+               "foreign_rules": gate_foreign_rules(
+                   root, settings, environ, report,
+                   foreign_user_rules(environ, rules_path, root,
+                                      verify.Terms(domains_cfg.get("work_terms", []))),
+                   isolation if isolation is not None
+                   else (rules_isolation if runner is None else None))}
         if run["batches"]:
             ctx["template"] = read_template(PROMPT_TEMPLATE)
             schema_path = os.path.join(wt, "SCHEMA.md")

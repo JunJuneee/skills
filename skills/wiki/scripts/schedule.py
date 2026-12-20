@@ -733,12 +733,45 @@ def last_run_epoch(root):
     return moment.timestamp()
 
 
+# A run that failed because the LLM call itself errored (an API error, an
+# overload, a rate limit, a timeout) is tried again later the same day
+# instead of waiting a whole day: the 2026-12-19 and 12-20 midnight runs
+# ended in llm_error after ~3 minutes of claude's own retries, and the same
+# batches passed in two minutes that afternoon. Other failures (a check,
+# a merge, a config error) would fail the same way again, so they keep the
+# one-run-a-day rule. dev:transient_retry
+RETRY_REASONS = ("llm_error", "llm_timeout", "llm_spawn_failed")
+RETRY_AFTER_HOURS = 2
+RETRIES_PER_DAY = 2
+
+
+def _runs_on(root, day):
+    return [entry for entry in read_ledger(root)["runs"]
+            if _epoch(entry) is not None and time.localtime(_epoch(entry))[:3] == day]
+
+
+def retry_epoch(root, now_epoch):
+    """When today's failed run may be tried again, or None: today's last
+    ledger entry failed for a RETRY_REASONS reason and today has had fewer
+    than 1 + RETRIES_PER_DAY runs."""
+    today = _runs_on(root, time.localtime(now_epoch)[:3])
+    if not today or len(today) > RETRIES_PER_DAY:
+        return None
+    last = today[-1]
+    if last.get("status") != "failed" or last.get("reason") not in RETRY_REASONS:
+        return None
+    return _epoch(last) + RETRY_AFTER_HOURS * 3600.0
+
+
 def due_check(root, settings, now_epoch):
-    """(due, why): why is first_run, due, ran_today or too_soon."""
+    """(due, why): why is first_run, due, retry, ran_today or too_soon."""
     last = last_run_epoch(root)
     if last is None:
         return True, "first_run"
     if time.localtime(last)[:3] == time.localtime(now_epoch)[:3]:
+        retry = retry_epoch(root, now_epoch)
+        if retry is not None and now_epoch >= retry:
+            return True, "retry"
         return False, "ran_today"
     hours = (settings.get("schedule") or {}).get("min_hours_between_runs", 20)
     if now_epoch - last < float(hours) * 3600.0:
@@ -755,6 +788,9 @@ def next_due_epoch(root, settings):
     last = last_run_epoch(root)
     if last is None:
         return None
+    retry = retry_epoch(root, last)
+    if retry is not None:
+        return retry
     hours = (settings.get("schedule") or {}).get("min_hours_between_runs", 20)
     by_hours = last + float(hours) * 3600.0
     return max(by_hours, _next_midnight(last))

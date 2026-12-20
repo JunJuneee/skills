@@ -1357,6 +1357,13 @@ PLAN_DEVIATIONS = (
     "candidates (they took the run's group slots only to refuse); user_rules_unisolated:<n>, "
     "a failed run when nothing else is left; the prompt's page list carries counts, never "
     "section headings",
+    "transient_retry:a scheduled run that failed with llm_error, llm_timeout or "
+    "llm_spawn_failed is tried again 2 hours later the same day, at most 3 runs a day; "
+    "other failures still wait for the next day",
+    "rules_isolation_probe:with foreign user rules present, personal batches run when "
+    "scripts/isolation_probe.py measured user rules hidden for the exact claude binary "
+    "(kept in .state/isolation-probe.json, measured again after a claude update); "
+    "otherwise they still refuse with user_rules_unisolated",
 )
 
 

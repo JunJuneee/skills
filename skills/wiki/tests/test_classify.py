@@ -1206,6 +1206,9 @@ class HintTest(ClassifyCase):
 class CliTest(ClassifyCase):
     def setUp(self):
         ClassifyCase.setUp(self)
+        # Inside the prompt window whatever day the suite runs (a fixed
+        # date fell out of the 30-day window and the CLI listed nothing).
+        self.day = (datetime.date.today() - datetime.timedelta(days=2)).isoformat()
         self.hist = os.path.join(self.tmp, "history.jsonl")
         self.texts = ["홈에서 친 첫 프롬프트요", "홈에서 친 둘째 프롬프트", "폴더로 정해진 프롬프트"]
         repo = os.path.join(self.tmp, "repo")
@@ -1217,7 +1220,7 @@ class CliTest(ClassifyCase):
             json.dump(self.domains, handle)
         with open(self.hist, "w", encoding="utf-8") as handle:
             for index, text in enumerate(self.texts):
-                row = {"display": text, "timestamp": int((noon(DAY) + index * 60) * 1000),
+                row = {"display": text, "timestamp": int((noon(self.day) + index * 60) * 1000),
                        "project": repo if index == 2 else self.home, "sessionId": "s%d" % index}
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         self.env["WIKI_SRC_HISTORY"] = self.hist
@@ -1268,8 +1271,8 @@ class CliTest(ClassifyCase):
     def store_classes(self):
         by_text = dict((e["record"]["text"], e["record"]) for e in self.keys())
         classify.save_classes(self.root, {
-            classify.prompt_key(by_text[self.texts[0]]): {"c": "personal", "d": DAY},
-            classify.prompt_key(by_text[self.texts[1]]): {"c": "unknown", "d": DAY}})
+            classify.prompt_key(by_text[self.texts[0]]): {"c": "personal", "d": self.day},
+            classify.prompt_key(by_text[self.texts[1]]): {"c": "unknown", "d": self.day}})
 
     def test_list_in_personal_repo_shows_only_personal(self):  # case 9
         self.store_classes()
@@ -1309,7 +1312,7 @@ class CliTest(ClassifyCase):
         self.assertTrue(redact.scan(secret))
         with open(self.hist, "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"display": "토큰 %s 로 로그인해줘" % secret,
-                                     "timestamp": int((noon(DAY) + 600) * 1000),
+                                     "timestamp": int((noon(self.day) + 600) * 1000),
                                      "project": self.home, "sessionId": "sx"},
                                     ensure_ascii=False) + "\n")
         code, out, _err = self.cli("prompts", "list")
