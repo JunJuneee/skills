@@ -21,7 +21,7 @@
     "claude": {
       "harness": "claude",
       "expect_version": "5.5",
-      "models": {"light": "haiku", "std": "sonnet", "heavy": "opus"}
+      "models": {"light": "haiku", "std": "claude-sonnet-5-5", "heavy": "claude-opus-5-5"}
     },
     "codex": {
       "harness": "codex",

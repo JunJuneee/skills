@@ -87,7 +87,9 @@ M 줄의 1명은 아래 세 묶음을 모두 본다. L 줄의 3명은 한 묶음
 
 ## 실행 모델 확인
 
-Claude는 `sonnet`·`opus`·`haiku` 별칭으로 세션을 만들고 정책의 `expect_version`(5.5)을 기대한다. 그 밖의 계열은 정책의 정확한 모델 ID로 만든다.
+모든 계열은 정책의 정확한 모델 ID로 세션을 만든다. Claude std·heavy는 `claude-sonnet-5-5`·`claude-opus-5-5`이고 정책의 `expect_version`(5.5)과 맞는다. Traycer claude 하네스는 2026-12-22부터 `sonnet`·`opus` 별칭을 받지 않는다(D81). light의 `haiku`는 하네스에 남은 별칭이지만 지금 어느 역할도 Claude light를 배정하지 않는다.
+
+실행기는 발송 전에 배정의 모든 역할(조율자·구현·critique·테스트·검증·리뷰·상향)의 모델과 effort를 `traycer agent list-harness-models <harness>` 목록과 대조한다. 목록에 없으면 그 이슈를 띄우지 않고 `policy_model_unavailable: <harness>/<model>(<역할>)`로 건너뛰며 운영자가 정책을 고친다. 실행기는 다른 모델로 바꿔 띄우지 않는다(영수증 대조가 배정 모델을 요구한다). 실행 중에 `traycer_create_agent`가 배정 모델을 "not available"로 거부하면 다른 모델로 바꾸지 말고 거부 문구를 근거로 차단 영수증을 쓴다.
 
 결과 수락과 리뷰 게시 전에 `traycer_get_transcript`로 기여한 assistant 턴의 `provider`·`model`을 확인해 계약에 적는다. `traycer_list_agents`는 설정값이므로 단독 근거가 아니고 보고자의 모델 문자열도 충분하지 않다.
 
@@ -162,5 +164,5 @@ rate limit·네트워크·하네스 실패가 나면 먼저 해당 시도의 실
 세션은 계속 `routing: "hold"`로 만든다. Traycer의 자동 라우팅에 맡기면 검토 세션이 작성자와 같은 계열로 바뀌어도 기록이 남지 않는다. 전환은 조율자와 실행기가 정책의 순서대로 하고 기록한다. Qwen·DeepSeek은 사용량을 미리 읽을 수 없으므로 한도 오류가 실제로 났을 때 소진으로 본다.
 ## 코디네이터 멈춤 상향
 
-같은 실행에서 코디네이터가 위임 없이 턴을 끝내는 멈춤이 두 번째 발생하면 운영자가 같은 하네스의 상위 모델로 한 번 올린다 (codex gpt-6.1-terra → gpt-6.1-sol, claude sonnet → opus). 실행당 한 번만 상향하며 내리지 않는다. 운영자는 `~/automations/factory-ops/state/coordinator-escalations.jsonl`에 `run_id`, `issue`, `agent_id`, `role="coordinator"`, `from_model`, `to_model`, `reason="stall"`, `at`(ISO)을 한 줄로 기록한다.
+같은 실행에서 코디네이터가 위임 없이 턴을 끝내는 멈춤이 두 번째 발생하면 운영자가 같은 하네스의 상위 모델로 한 번 올린다 (codex gpt-6.1-terra → gpt-6.1-sol, claude claude-sonnet-5-5 → claude-opus-5-5). 실행당 한 번만 상향하며 내리지 않는다. 운영자는 `~/automations/factory-ops/state/coordinator-escalations.jsonl`에 `run_id`, `issue`, `agent_id`, `role="coordinator"`, `from_model`, `to_model`, `reason="stall"`, `at`(ISO)을 한 줄로 기록한다.
 
