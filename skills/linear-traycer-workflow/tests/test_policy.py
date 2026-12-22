@@ -75,7 +75,7 @@ class ResolveTest(unittest.TestCase):
 
     def test_exhausted_primary_falls_back_at_same_tier(self):
         result = run(exhausted=["codex"])
-        self.assertEqual(result["roles"]["implement"]["model"], "sonnet")
+        self.assertEqual(result["roles"]["implement"]["model"], "claude-sonnet-5-5")
         # 낮에는 중국 모델이 없어서 리뷰가 같은 계열(무거운 등급)로 내려간다.
         self.assertEqual(families(result), ("claude", ["claude"], "claude"))
         self.assertTrue(result["roles"]["reviewer"]["same_family"])
@@ -101,9 +101,9 @@ class ResolveTest(unittest.TestCase):
     def test_same_family_is_last_resort_and_marked(self):
         result = run(switch="off", exhausted=["codex"])
         self.assertEqual(result["wait"], [])
-        self.assertEqual(result["roles"]["implement"]["model"], "sonnet")
+        self.assertEqual(result["roles"]["implement"]["model"], "claude-sonnet-5-5")
         for checker in result["roles"]["critics"] + [result["roles"]["reviewer"]]:
-            self.assertEqual(checker["model"], "opus")
+            self.assertEqual(checker["model"], "claude-opus-5-5")
             self.assertTrue(checker["same_family"])
         self.assertEqual(len(result["notes"]), 3)
 

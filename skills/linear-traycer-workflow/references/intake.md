@@ -102,7 +102,7 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 `fallback`은 완료 영수증만의 필드가 아니다. 차단(`blocked`)·취소(`cancelled`) 영수증도 PR head가 있으면 `head_sha`(40자리)와 `implement` {family, model, session_id}를 적는다. `implement`는 그 head를 쓴 구현 세션이며 transcript로 확인한다. 코드를 바꾸지 않은 재개 실행이면 `fallback` 첫 줄에 `inherited`(`from_run`)를 적고 이어받은 실행의 `implement`를 그대로 옮긴다. 이어받은 영수증에 `implement`가 없으면(D61 전 영수증) 그 실행의 구현 세션 transcript로 family·model·session_id를 확인해 적는다. 확인할 수 없으면 `implement`를 적지 않는다. 그때는 `inherited` 기록이 체인으로 대조된다. 지어내지 않는다. 다음 재개 실행이 이어받을 근거다. 그때까지 일어난 전환과 상향을 같은 형식으로 남긴다. 차단 사유가 리뷰 상한이 아니어도(기준 브랜치 실패, 선행 이슈 대기, 오너 결정 등) 마찬가지다. `from`·`to`에는 모델 이름이 아니라 계열(`policy.json`의 `families` 키, 예: `codex`)을 적고 `role`을 빠뜨리지 않는다. 기록이 없거나 형식이 틀리면 평가기(factory-eval)가 상향 모델로 돈 구현 세션을 '상향 기록 누락' 또는 판정 불가로 잡는다 (JAY-598·639·644, 2026-11-30).
 
 ```json
-{"implement": {"family": "claude", "model": "sonnet", "session_id": "..."},
+{"implement": {"family": "claude", "model": "claude-sonnet-5-5", "session_id": "..."},
  "fallback": [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage", "at": "..."}]}
 ```
 
