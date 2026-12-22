@@ -109,10 +109,10 @@ class ReceiptTest(unittest.TestCase):
         r = roster(now=NIGHT)  # Qwen 구현, 올리면 Codex Sol
         self.assertEqual((r["roles"]["implement"]["family"], r["escalation"]["family"]), ("qwen", "codex"))
         after = roster(now=NIGHT, exhausted=["codex"])
-        self.assertEqual(after["escalation"]["model"], "opus")
+        self.assertEqual(after["escalation"]["model"], "claude-opus-5-5")
         up = {"role": "implement", "from": "qwen", "to": "codex", "reason": "escalation"}
         out = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
-        opus = {"family": "claude", "model": "opus"}
+        opus = {"family": "claude", "model": "claude-opus-5-5"}
         ok = done(after, implement=opus, review={"rounds": 3}, fallback=[up, out])
         self.assertEqual(receipt.validate({"roster": r, "policy": POLICY}, ok, POLICY)[:2], (True, []))
         # 올린 기록 없이 올린 모델의 소진을 주장할 수 없다.
