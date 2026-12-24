@@ -11,6 +11,9 @@ import receipt  # noqa: E402
 import resolve  # noqa: E402
 
 POLICY = resolve.load_policy(override=None)
+# 배포 정책은 중국 모델을 끈다(2026-12-24). 야간 배정과 과거 영수증 재생 경로는 켠 정책으로 시험한다.
+for _project in [*POLICY["projects"].values(), POLICY["default_project"]]:
+    _project["cn_allowed"] = True
 DAY = datetime.datetime(2026, 11, 22, 14, 0, tzinfo=resolve.KST)
 NIGHT = datetime.datetime(2026, 11, 22, 23, 30, tzinfo=resolve.KST)
 

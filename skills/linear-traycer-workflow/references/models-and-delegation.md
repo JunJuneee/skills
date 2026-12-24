@@ -45,7 +45,7 @@ scripts/burn.sh status
 
 Qwen·DeepSeek 등 중국 모델은 어느 역할·시간에도 쓰지 않는다(2026-12-24 오너 지시, 2026-12-04부터 중단). 야간 구성과 낮 구성을 나누지 않는다.
 
-- `~/.traycer/night-roster.env`는 `NIGHT_ROSTER=off`로, `~/.traycer/workflow-policy.json`의 프로젝트별 `cn_allowed`는 `false`로 둔다. `night-roster.sh on|auto`로 바꾸지 않는다.
+- 정책의 `cn_allowed`는 모든 프로젝트와 `default_project`에서 `false`다. `~/.traycer/night-roster.env`는 `NIGHT_ROSTER=off`로 두며 `night-roster.sh on|auto`로 바꾸지 않는다. Traycer의 Qwen Code 하네스는 설정에서 꺼 둔다.
 - `resolve.py`·`policy.json`·영수증 대조에 남아 있는 중국 모델 계열과 야간 구간 처리는 과거 실행 기록을 다시 계산하기 위한 것이다. 새 배정의 근거가 아니다.
 - resolve 출력에 `qwen`·`deepseek`가 있으면 위임하지 않고 배정 이상으로 보고한다. Qwen Code 세션도 만들지 않는다.
 - factory-merger의 중국 모델 병합 차단은 안전장치로 남아 있다.
