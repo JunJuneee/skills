@@ -73,8 +73,8 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 ```json
 {"status": "completed", "lane": "M",
  "implement": {"family": "codex", "model": "gpt-6.1-terra", "session_id": "..."},
- "review": {"url": "https://github.com/o/r/pull/1#issuecomment-1", "family": "qwen",
-            "model": "qwen4-max-preview(openai)", "session_id": "...",
+ "review": {"url": "https://github.com/o/r/pull/1#issuecomment-1", "family": "claude",
+            "model": "claude-opus-5-5", "session_id": "...",
             "verified_from_transcript": true, "rounds": 2, "unresolved_valid_findings": 0,
             "round_heads": ["<1회째 리뷰가 본 40자리 head SHA>", "<2회째 head SHA>"]}}
 ```
@@ -95,7 +95,7 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
 - `from_run`은 그 head를 직접 구현한 실행이거나, 그 head를 `inherited`로 이어받았다고 기록한 실행이다. 코드를 바꾸지 않고 끝난 재개 실행의 차단·취소 영수증에 `inherited` 기록이 없으면 그 실행은 인계 출처가 될 수 없다. 그 앞에서 head를 구현한 실행을 `from_run`으로 적는다. 앞 영수증에 `implement`가 없으면(D61 전 계약의 차단·취소 영수증) 원장은 앞 `fallback` 재생 결과(전환 기록이 없으면 앞 배정 구현 모델)를 앞 구현으로 본다. 단 앞 실행이 재개 실행(manifest `job.resume_pr`)이면 앞 영수증이 `inherited`로 시작할 때만 인정한다. 그 밖에는 '앞 영수증에 implement 없음'으로 거부한다. 완료 영수증에 `implement`가 없으면 인계할 수 없다 (JAY-727, D61, 2026-12-06).
 - 이어 세는 재개에서 앞 실행이 이미 지금 head에 대한 독립 최종 리뷰(실제 SHA를 적어 PR에 게시, 리뷰 모델을 transcript로 확인, 미해결 유효 지적 0건)를 남겼고 이번 실행이 head를 바꾸지 않았다면 그 회차를 이어 적는다. 그 리뷰가 지금 head의 최종 리뷰다. 같은 head를 다시 리뷰해 회차를 늘리지 않는다. 늘리면 `limits.review_rounds`를 넘을 수 있다. 이번 영수증의 `review`에는 그 회차를 게시한 리뷰의 url·계열·모델·session_id를 적는다. 그 리뷰 모델이 이번 배정 `roles.reviewer`와 같아야 한다. 다르면 이번 배정 리뷰어로 한 번 더 리뷰하되, 그 회차가 상한을 넘으면 리뷰 상한 차단으로 끝낸다.
 
-`fallback`의 선택 필드 `policy_digest`는 그 기록의 `to`를 계산한 정책 지문이다. 소진·야간 종료·태우기 종료가 아닐 때 정책 변경으로 배정이 바뀌면 `reason: "policy_change"`와 `at`, `policy_digest`를 기록하며 전환 횟수에 세지 않는다.
+`fallback`의 선택 필드 `policy_digest`는 그 기록의 `to`를 계산한 정책 지문이다. 소진·태우기 종료가 아닐 때 정책 변경으로 배정이 바뀌면 `reason: "policy_change"`와 `at`, `policy_digest`를 기록하며 전환 횟수에 세지 않는다.
 
 실행 도중 모델이 바뀌었으면 일어난 순서대로 `fallback`에 적고, `implement`·`review`에는 마지막에 실제로 수행한 계열과 모델을 적는다. `role`은 `implement`·`reviewer`·`critic`이다. `reason`은 사용량 소진이면 `usage`, 리뷰 2회째에 구현 모델을 `roster.escalation`으로 올렸으면 `escalation`이다(구현만, 한 번만).
 
@@ -127,7 +127,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 
 ## 실행 중 지킬 것
 
-- 이슈 하나에 실행은 하나다. 같은 이슈를 고르는 실행기를 둘 이상 두지 않으며, 야간에도 같은 실행기가 같은 규칙으로 고른다.
+- 이슈 하나에 실행은 하나다. 같은 이슈를 고르는 실행기를 둘 이상 두지 않으며, 낮과 밤 모두 같은 실행기가 같은 규칙으로 고른다.
 - 시작할 때 `agent-running`을 붙이고, 완료·차단·대기로 끝날 때 반드시 뗀다.
 - 완료 확인이 정책의 `intake.slot_timeout_hours`를 넘겨 실패하면 알리고 슬롯을 비운다. 무기한 점유하지 않는다.
 - 실행 결과 기록은 덮어쓰지 않고 이어 쓴다. 차단으로 끝난 실행이 나중에 완료되면 새 기록으로 남긴다.
