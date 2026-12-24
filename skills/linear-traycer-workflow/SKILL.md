@@ -1,6 +1,6 @@
 ---
 name: linear-traycer-workflow
-description: Traycer에서 승인된 Linear 이슈와 기존 PR을 사전 점검, 줄(S·M·L)별 계획 critique, 구현·테스트, 실행 검증, 최종 리뷰·수정·재리뷰로 완료한다. 역할별 모델은 정책 파일과 resolve.py가 정하며 야간 중국 모델 스위치와 사용량 소진 시 계열 전환을 반영한다. 같은 작업의 후속 리뷰·수정 요청에도 기존 실행 계약을 이어받는다. 단순 조회·등록·스케줄러 설치나 명시적인 리뷰 전용 요청에는 전체 구현 절차를 적용하지 않는다.
+description: Traycer에서 승인된 Linear 이슈와 기존 PR을 사전 점검, 줄(S·M·L)별 계획 critique, 구현·테스트, 실행 검증, 최종 리뷰·수정·재리뷰로 완료한다. 역할별 모델은 정책 파일과 resolve.py가 정하며 사용량 소진 시 계열 전환을 반영한다. 중국 모델은 쓰지 않는다. 같은 작업의 후속 리뷰·수정 요청에도 기존 실행 계약을 이어받는다. 단순 조회·등록·스케줄러 설치나 명시적인 리뷰 전용 요청에는 전체 구현 절차를 적용하지 않는다.
 ---
 
 # Linear Traycer Workflow
@@ -37,8 +37,8 @@ Linear·GitHub·Slack 등 외부 서비스 접근은 [Composio 우선 규칙](..
 역할별 하네스·모델·추론 수준은 문장을 해석해 고르지 않는다. 스킬 폴더에서 `python3 scripts/resolve.py --project <프로젝트> --lane <줄>`을 실행하고 출력(`roles`, `limits`, `notes`)을 작업 계약에 그대로 적는다. 값은 [policy.json](policy.json)에 있고 기기별 덮어쓰기는 `~/.traycer/workflow-policy.json`이다.
 
 - **토큰 태우기:** `scripts/burn.sh claude|codex [--heavy] [--hours N]`로 켜면 그 계열이 구현의 첫 후보가 된다(기한이 지나면 자동 해제). 자세한 규칙은 [모델·위임](references/models-and-delegation.md)의 '토큰 태우기 스위치'.
-- **야간 중국 모델:** `~/.traycer/night-roster.sh on|off|auto`가 정한다. `auto`는 야간 구간(기본 23:00~09:00 KST, 기기별 덮어쓰기 가능)에만 모든 역할에서 Qwen·DeepSeek을 쓸 수 있고, 구간 밖에서는 리뷰를 포함해 어느 역할에도 쓰지 않는다. `on`은 항상 Qwen·DeepSeek 구성을 쓰고 `off`는 어느 역할에도 중국 모델을 쓰지 않는다. 야간에 시작한 실행이 구간을 넘기면 다음 위임부터 주간 배정으로 바꾼다([모델·위임](references/models-and-delegation.md)의 '야간 구간이 끝날 때'). L 줄의 구현·테스트·critique는 스위치와 무관하게 중국 모델을 쓰지 않는다.
-- **사용량 소진:** `traycer_list_provider_profiles`로 Claude·Codex의 상태를 읽어 소진된 계열을 `--exhausted claude,codex`처럼 넘긴다. Qwen·DeepSeek은 미리 읽을 수 없으므로 한도 오류가 실제로 났을 때 소진으로 본다. 전환 순서와 실행 도중의 절차는 [모델·위임 계약](references/models-and-delegation.md#사용량-소진과-계열-전환)을 따른다.
+- **중국 모델 금지:** Qwen·DeepSeek 등 중국 모델은 어느 역할·시간에도 쓰지 않는다(2026-12-24 오너). resolve 출력에 `qwen`·`deepseek`가 있으면 위임하지 않고 배정 이상으로 보고한다([중국 모델은 쓰지 않는다](references/models-and-delegation.md#중국-모델은-쓰지-않는다)).
+- **사용량 소진:** `traycer_list_provider_profiles`로 Claude·Codex의 상태를 읽어 소진된 계열을 `--exhausted claude,codex`처럼 넘긴다. 전환 순서와 실행 도중의 절차는 [모델·위임 계약](references/models-and-delegation.md#사용량-소진과-계열-전환)을 따른다.
 - **대기:** 출력의 `wait`가 비어 있지 않으면 그 역할을 채울 수 없다는 뜻이다. 시작하지 않고 대기로 기록한다.
 - 사용자가 모델을 명시하면 그 지시가 우선한다. 위임마다 다시 계산하되 이미 실행 중인 세션은 바꾸지 않는다.
 
