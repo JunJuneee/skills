@@ -1,3 +1,4 @@
+import json
 import datetime
 import os
 import sys
@@ -9,6 +10,9 @@ import preflight  # noqa: E402
 import resolve  # noqa: E402
 
 POLICY = resolve.load_policy(override=None)
+# 배포 정책은 중국 모델을 끈다(2026-12-24). 야간 배정과 과거 영수증 재생 경로는 켠 정책으로 시험한다.
+for _project in [*POLICY["projects"].values(), POLICY["default_project"]]:
+    _project["cn_allowed"] = True
 DAY = datetime.datetime(2026, 11, 22, 14, 0, tzinfo=resolve.KST)
 NIGHT = datetime.datetime(2026, 11, 22, 23, 30, tzinfo=resolve.KST)
 
@@ -20,6 +24,22 @@ def run(project="seoulseeing", lane="M", switch="auto", now=DAY, exhausted=(), s
 def families(result):
     roles = result["roles"]
     return roles["implement"]["family"], [c["family"] for c in roles["critics"]], roles["reviewer"]["family"]
+
+
+class ShippedPolicyTest(unittest.TestCase):
+    """저장소의 policy.json은 어느 프로젝트·줄·시각·스위치에서도 중국 모델을 배정하지 않는다(2026-12-24)."""
+
+    def test_no_chinese_model_is_ever_assigned(self):
+        shipped = resolve.load_policy(override=None)
+        night = datetime.datetime(2026, 12, 24, 23, 30, tzinfo=resolve.KST)
+        for project in [*shipped["projects"], "unlisted-project"]:
+            for lane in shipped["lanes"]:
+                for switch in ("auto", "on", "off"):
+                    for exhausted in ([], ["claude"], ["codex"]):
+                        out = resolve.resolve(shipped, project, lane, switch, night, exhausted, 0)
+                        text = json.dumps([out["roles"], out.get("escalation"), out["mode"]])
+                        for name in ("qwen", "deepseek", "night_cn"):
+                            self.assertNotIn(name, text, (project, lane, switch, exhausted))
 
 
 class ResolveTest(unittest.TestCase):
