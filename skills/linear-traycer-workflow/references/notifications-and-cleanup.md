@@ -92,6 +92,10 @@ worktree를 지워도 그 안에서 시작한 프로세스는 남는다. 부모�
 2. `docker ps -aq --filter label=task=<이슈키>`로 이번 작업의 컨테이너를 찾아 지운다. 라벨이 없는 컨테이너는 지우지 않고 보고한다. docker가 없으면 컨테이너 정리는 "없음"으로 기록하고 넘어간다. docker가 있는데 컨테이너 조회·삭제가 실패하면 worktree 삭제를 보류하고 이유를 보고한다.
 3. worktree 경로를 cwd로 쓰거나 안의 파일을 실행 중인 프로세스를 찾는다. 예: `lsof -a -d cwd -Fpn`에서 경로 아래를 고르고, `ps`의 명령줄에 경로가 있는 것도 본다.
 4. 3에서 찾은 프로세스 중 **이번 작업이 띄운 것으로 확인되는 것**만 종료한다. 부모가 사라져 launchd(PPID 1)로 재귀속된 프로세스와 그 자식이 대상이다. 부모가 살아 있거나 소유가 불확실하면 죽이지 않고 worktree 삭제를 보류한다.
+   - 종료는 확인한 PID 하나씩 `kill <PID>`로만 한다(필요하면 잠시 뒤 다시 조회하고 그 PID에 `kill -9 <PID>`). Traycer shell은 `traycer_stop_shell`로 멈춘다.
+   - **`pkill`·`killall`·`kill -1`·`kill 0`·음수 PID(프로세스 그룹) kill은 어떤 옵션으로도 쓰지 않는다**(설계 D92). macOS(BSD) pkill은 첫 패턴 뒤의 옵션을 패턴으로 읽는다. 2026-12-26 `pkill -TERM -f "<패턴>" -P 1`이 `-P`·`1`을 패턴으로 읽어 이 사용자의 프로세스(다른 실행의 조율자·Traycer shell·launchd 작업)를 모두 SIGTERM했다. "PPID 1인 것"은 `ps -o pid=,ppid=,command=`로 목록을 본 뒤 고르는 조건이지 pkill 옵션이 아니다.
+   - PID를 모르면 `pgrep -fl '<좁은 패턴>'`(옵션은 패턴 앞)으로 먼저 보고, 명령줄에 이번 작업의 worktree·실행 폴더 경로가 든 것만 하나씩 종료한다. 조회한 셸 자신의 명령줄도 패턴과 맞으니 그 줄은 제외한다.
+   - 공장 에이전트에서는 차단 도구(`/Users/saladlab/automations/lib/kill_guard.py`: Claude 훅과 PATH의 `pkill`·`killall` shim)가 이 명령들을 거부한다. 보조 장치일 뿐이니 절대 경로·래퍼 스크립트·다른 언어의 kill 호출로 우회하지 않는다.
 5. 같은 조회를 다시 해서 남은 것이 없음을 확인한 뒤 worktree를 삭제한다. 종료에 실패했거나 조회가 실패하면 삭제하지 않는다.
 
 완료 보고와 `removed / deferred / failed` 기록에 정리한 shell·컨테이너·프로세스 수와, 남겨 둔 것이 있으면 그 이유를 넣는다. 정리 대상이 없었다면 "없음"으로 적는다. 정리하지 않은 것을 정리했다고 쓰지 않는다.
