@@ -8,9 +8,9 @@
     "window_kst": [23, 9]
   },
   "projects": {
-    "seoulseeing": {"primary": "codex", "cn_allowed": false, "stop_at": "in_review"},
-    "homeshopick": {"primary": "codex", "cn_allowed": false, "stop_at": "in_review"},
-    "coo": {"primary": "codex", "cn_allowed": false, "stop_at": "in_review"},
+    "seoulseeing": {"primary": "claude", "cn_allowed": false, "stop_at": "in_review"},
+    "homeshopick": {"primary": "claude", "cn_allowed": false, "stop_at": "in_review"},
+    "coo": {"primary": "claude", "cn_allowed": false, "stop_at": "in_review"},
     "core-ser": {"primary": "claude", "cn_allowed": false, "stop_at": "in_review",
                  "ready_states": ["Todo", "시작 대기"],
                  "criteria_headings": ["완료 기준", "검증 방식", "검증 방법", "수용 기준"]},
