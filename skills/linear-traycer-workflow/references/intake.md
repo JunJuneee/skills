@@ -145,7 +145,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 ```
 
   `session_id`는 implement·review 세션과 달라야 한다. 필요 없는 항목은 무시한다.
-- **계열 충돌로 멈춤.** 필요한 리뷰어가 없으면(`lineage`의 `required`가 `null`, 또는 옛 배정 실행이 다른 계열이 쓴 코드가 섞인 PR을 만남) 리뷰 전에 `status: "blocked"`, `blocked_kind: "review_family_conflict"`로 끝낸다. 이번 실행의 리뷰 회차는 0이고 `review.rounds`·`round_heads`는 바로 앞 실행 값 그대로 적는다(리뷰를 안 했으면 `review`를 비워도 된다). 이 종류로만 끝나고 리뷰를 0번 한 실행 뒤에만 병합기 `owner-resume --reapply-after`가 같은 오너 지시를 다시 적용할 수 있다(오너가 준 회차는 쓰지 않은 것으로 본다). `review.rounds`가 1 이상인데 바로 앞 같은 이슈 실행의 final `review.rounds`와 다르거나, 양쪽 `round_heads`가 다르거나, 앞 실행 final을 못 읽으면 재적용을 거부한다(`reapply_conflict_reviewed`).
+- **계열 충돌로 멈춤.** 필요한 리뷰어가 없으면(`lineage`의 `required`가 `null`, 또는 옛 배정 실행이 다른 계열이 쓴 코드가 섞인 PR을 만남) 리뷰 전에 `status: "blocked"`, `blocked_kind: "review_family_conflict"`로 끝낸다. 이번 실행은 리뷰하지 않는다: `review`를 비우거나, `review.rounds`를 0으로 두거나, 바로 앞 실행 final의 `review` 기록을 `session_id`·`url`·`rounds`·`round_heads`까지 그대로 이어 적는다. 이 종류로 끝나고 이번 실행이 리뷰하지 않았을 때만 병합기 `owner-resume --reapply-after`가 같은 오너 지시를 다시 적용할 수 있다(오너가 준 회차는 쓰지 않은 것으로 본다). 재개 실행은 회차를 1부터 새로 세므로 회차 숫자가 같다는 것만으로는 인정하지 않는다. 새 세션·새 url이거나, 식별자가 없거나, 앞 실행 final을 못 읽으면 재적용을 거부한다(`reapply_conflict_reviewed`).
 - **이슈별 리뷰 계열.** Linear 라벨 `review-claude`·`review-codex`(정책 `intake.review_family_labels`)를 사전 점검이 읽어 resolve `inputs.review_family`에 넣는다. 지정 계열 R이면 구현 첫 후보가 R이 아닌 계열이다(태우기·프로젝트 primary보다 앞선다). 라벨이 둘이면 실행하지 않는다. 병합기 `owner-resume`·`cap-triage`(①)의 `--review-family claude|codex`가 라벨을 단다.
 
 ## 실행 중 지킬 것
