@@ -100,3 +100,12 @@ JAY-638 | Done | [agent-decided]
 | `lane-l` | L | 복구가 어렵거나 영향이 넓은 작업. 계획 승인을 받는다 |
 
 유형·도메인·기능·단계 라벨과 `analytics-daily`는 선정에 영향을 주지 않는다. 실행을 막으려면 `agent-hold` 또는 `blocked`를 붙인다.
+
+## 8. 리뷰 계열 라벨
+
+| 라벨 | 리뷰 계열 | 의미 |
+|------|-----------|------|
+| `review-claude` | claude | 이 이슈의 최종 리뷰를 Claude가 맡는다. 구현 첫 후보는 Codex다 |
+| `review-codex` | codex | 이 이슈의 최종 리뷰를 Codex가 맡는다. 구현 첫 후보는 Claude다 |
+
+사전 점검이 라벨을 읽어 배정 `inputs.review_family`에 넣는다(정책 `intake.review_family_labels`). 둘을 함께 붙이면 실행하지 않는다. 다른 계열이 쓴 PR을 재개할 때 계열 쌍을 고정하려고 붙인다. 병합기 `owner-resume`·`cap-triage`(①)의 `--review-family claude|codex`가 라벨을 달고 반대 라벨을 뗀다. 정본은 [작성 계보와 교차 리뷰](intake.md)다.

@@ -22,6 +22,20 @@ def roster(lane="M", switch="auto", now=DAY, exhausted=(), project="skills"):
     return resolve.resolve(POLICY, project, lane, switch, now, exhausted, 0)
 
 
+def legacy(r):
+    """D88b 전 배정 모양. 새 배정 표지(roles.cross_reviewer·inputs.review_family)를 뺀다.
+
+    이 파일의 기존 시험은 옛 배정이 compare에서 한 글자도 바뀌지 않는지를 지키므로 이 모양으로 대조한다.
+    """
+    out = copy.deepcopy(r)
+    if isinstance(out, dict):
+        if isinstance(out.get("roles"), dict):
+            out["roles"].pop("cross_reviewer", None)
+        if isinstance(out.get("inputs"), dict):
+            out["inputs"].pop("review_family", None)
+    return out
+
+
 def done(r, **over):
     """배정대로 수행한 완료 영수증."""
     impl, rev = r["roles"]["implement"], r["roles"]["reviewer"]
@@ -45,7 +59,7 @@ def done(r, **over):
 
 class ReceiptTest(unittest.TestCase):
     def check(self, r, rc):
-        return receipt.validate({"roster": r}, rc, POLICY)
+        return receipt.validate({"roster": legacy(r)}, rc, POLICY)
 
     def test_matching_receipt_passes(self):
         for r in (roster(), roster(now=NIGHT), roster(lane="L"), roster(lane="S", switch="off")):
@@ -117,7 +131,7 @@ class ReceiptTest(unittest.TestCase):
         out = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
         opus = {"family": "claude", "model": "claude-opus-5-5"}
         ok = done(after, implement=opus, review={"rounds": 3}, fallback=[up, out])
-        self.assertEqual(receipt.validate({"roster": r, "policy": POLICY}, ok, POLICY)[:2], (True, []))
+        self.assertEqual(receipt.validate({"roster": legacy(r), "policy": POLICY}, ok, POLICY)[:2], (True, []))
         # 올린 기록 없이 올린 모델의 소진을 주장할 수 없다.
         self.assertFalse(self.check(r, done(after, implement=opus, review={"rounds": 3}, fallback=[out]))[0])
         # 올린 경로로 Claude에 도착했는데 원래 Qwen으로 구현했다고 적으면 거부한다.
@@ -293,6 +307,7 @@ class ReceiptTest(unittest.TestCase):
 
     def test_malformed_input_is_a_mismatch_not_a_crash(self):
         r = roster()
+        r = legacy(r)
         for manifest in ({"roster": {}}, {"roster": None}, {"roster": dict(r, lane=None)},
                          {"roster": {k: v for k, v in r.items() if k != "lane"}}, [], "x"):
             self.assertFalse(receipt.validate(manifest, done(r), POLICY)[0], manifest if not isinstance(manifest, dict) else "roster")
@@ -319,6 +334,7 @@ class ReceiptTest(unittest.TestCase):
         changed["version"] = 2
         changed["families"]["claude"]["models"]["std"] = "new-std-model"
         # 정책이 바뀌어도 명세에 담긴 발송 때 정책으로 대조한다.
+        r = legacy(r)
         snapshot = json.loads(json.dumps({"roster": r, "policy": POLICY}))
         self.assertEqual(receipt.validate(snapshot, switched, changed)[:2], (True, []))
         # 정책이 없는 명세는 현재 정책이 달라졌으면 대조하지 않고 거부한다.
@@ -345,7 +361,7 @@ class ReceiptTest(unittest.TestCase):
                     code = receipt.main(["validate", "--manifest", paths[0], "--receipt", paths[1]])
                 return code, json.loads(out.getvalue())
 
-        r = roster()
+        r = legacy(roster())
         self.assertEqual(cli({"roster": r, "policy": POLICY}, done(r))[0], 0)
         self.assertEqual(cli({"roster": r, "policy": POLICY}, done(r, review={"rounds": 9}))[0], 2)
         self.assertEqual(cli({"roster": {}}, {"status": "completed"})[0], 2)
@@ -644,7 +660,7 @@ class InheritedReceiptTest(unittest.TestCase):
         directory = self.runs / name
         directory.mkdir(exist_ok=True)
         assignment = directory / "assignment.json"
-        assignment.write_text(json.dumps({"roster": r, "policy": POLICY}))
+        assignment.write_text(json.dumps({"roster": legacy(r), "policy": POLICY}))
         job = {"issue_id": "JAY-1", "run_id": name}
         if resume_pr:
             job["resume_pr"] = resume_pr
@@ -652,7 +668,7 @@ class InheritedReceiptTest(unittest.TestCase):
         (directory / ("receipt.final.json" if final else "receipt.json")).write_text(json.dumps(rc))
 
     def check(self, rc=None, current=None):
-        return receipt.validate({"roster": current or self.new, "policy": POLICY}, rc or self.rc, POLICY, runs_dir=self.runs)
+        return receipt.validate({"roster": legacy(current or self.new), "policy": POLICY}, rc or self.rc, POLICY, runs_dir=self.runs)
 
     def rejected(self, reason, rc=None, current=None):
         result = self.check(rc, current)
@@ -816,7 +832,7 @@ class InheritedReceiptTest(unittest.TestCase):
         new_policy["projects"]["skills"]["cn_allowed"] = False
         rc["fallback"][1].update(reason="policy_change", at=NIGHT.isoformat(),
                                   policy_digest=resolve.policy_digest(new_policy))
-        self.assertTrue(receipt.validate({"roster": night, "policy": POLICY}, rc, new_policy, runs_dir=self.runs)[0])
+        self.assertTrue(receipt.validate({"roster": legacy(night), "policy": POLICY}, rc, new_policy, runs_dir=self.runs)[0])
         # 상향 아닌 M 구현은 2회째 뒤 변경을 여전히 거부한다.
         before = done(self.old, run_id="A", issue_id="JAY-1", head_sha=self.H)
         self.save("A", self.old, before)
@@ -983,7 +999,7 @@ class InheritedReceiptTest(unittest.TestCase):
         directory = self.runs / "B"
         directory.mkdir()
         assignment = directory / "assignment.json"
-        assignment.write_text(json.dumps({"roster": self.new, "policy": POLICY}))
+        assignment.write_text(json.dumps({"roster": legacy(self.new), "policy": POLICY}))
         path = directory / "receipt.json"
         for command, status in (("validate", "completed"), ("blocked-escalation", "blocked")):
             path.write_text(json.dumps(dict(self.rc, status=status)))
@@ -1055,7 +1071,7 @@ def test_policy_change_replay(tmp_path, monkeypatch):
     digest = resolve.save_snapshot(new)
     assert resolve.policy_digest(json.loads((tmp_path / (digest + ".json")).read_text())) == digest
     entry = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": digest}
-    manifest = {"roster": r, "policy": old}
+    manifest = {"roster": legacy(r), "policy": old}
     assert receipt.validate(manifest, done(after, fallback=[entry]), new)[0]
     same = dict(entry, policy_digest=resolve.policy_digest(old))
     assert "바뀌지 않음" in receipt.validate(manifest, done(after, fallback=[same]), new)[1][0]
@@ -1128,7 +1144,7 @@ def test_policy_change_same_time_multiple_roles():
     common = {"reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
     entries = [dict(common, role="implement", **{"from": "qwen", "to": "codex"}),
                dict(common, role="reviewer", **{"from": "deepseek", "to": "claude"})]
-    assert receipt.validate({"roster": r, "policy": old}, done(after, fallback=entries), new)[0]
+    assert receipt.validate({"roster": legacy(r), "policy": old}, done(after, fallback=entries), new)[0]
 
 
 def test_same_recalculation_different_reasons():
@@ -1194,6 +1210,289 @@ def test_what_if_snapshot_and_repair(tmp_path, monkeypatch, capsys):
     assert resolve.policy_digest(json.loads(path.read_text())) == digest
     monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", "")
     assert resolve.snapshot_dir() == os.path.expanduser("~/.traycer/policy-snapshots")
+
+
+
+class LineageTest(unittest.TestCase):
+    """D88b: 새 배정(roles.cross_reviewer 키)만 작성 계열마다 다른 계열의 통과 리뷰를 최종 head에서 요구한다."""
+    H = "d" * 40  # 이번 최종 head
+    G = "e" * 40  # 앞 실행 head
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.runs = Path(self.tmp.name) / "runs"
+        self.runs.mkdir()
+        self.r = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None)  # 구현 Claude, 리뷰 Codex, 교차 Claude Opus
+        self.save("B", "2026-12-25T11:00:00+00:00")
+
+    def save(self, name, created, final=None, issue="JAY-1", manifest=None):
+        import json
+        directory = self.runs / name
+        directory.mkdir(exist_ok=True)
+        assignment = directory / "assignment.json"
+        assignment.write_text(json.dumps({"roster": self.r, "policy": POLICY}))
+        body = manifest if manifest is not None else json.dumps(
+            {"job": {"issue_id": issue, "run_id": name, "created_at": created},
+             "issue_snapshot": {"policy_assignment": str(assignment)}})
+        (directory / "manifest.json").write_text(body)
+        if final is not None:
+            (directory / "receipt.final.json").write_text(json.dumps(dict(final, run_id=name)))
+
+    def prior(self, family="codex", head=G, pr=7, **over):
+        model = POLICY["families"][family]["models"]["std"]
+        value = {"status": "blocked", "lane": "M", "implement": {"family": family, "model": model, "session_id": "old"},
+                 "head_sha": head, "pr_number": pr}
+        value.update(over)
+        return value
+
+    def rc(self, r=None, **over):
+        return done(r or self.r, run_id="B", issue_id="JAY-1", head_sha=self.H, pr_number=7, **over)
+
+    def cross(self, author="codex", role=None, **over):
+        role = role or self.r["roles"]["cross_reviewer"]
+        value = {"author": author, "url": "https://github.com/o/r/pull/7#issuecomment-9", "family": role["family"],
+                 "model": role["model"], "session_id": "cross-1", "head_sha": self.H,
+                 "unresolved_valid_findings": 0, "verified_from_transcript": True}
+        value.update(over)
+        return value
+
+    def check(self, rc, r=None, runs=True):
+        return receipt.validate({"roster": r or self.r, "policy": POLICY}, rc, POLICY,
+                                runs_dir=self.runs if runs else None)
+
+    def rejected(self, reason, rc, r=None):
+        ok, why, _ = self.check(rc, r)
+        self.assertFalse(ok, why)
+        self.assertTrue(any(reason in item for item in why), why)
+
+    def test_single_family_and_old_roster(self):
+        self.assertEqual(self.check(self.rc())[:2], (True, []))
+        # 새 배정은 runs 폴더가 있어야 대조한다.
+        ok, why, _ = self.check(self.rc(), runs=False)
+        self.assertTrue(not ok and "runs 폴더 없음" in why[0], why)
+        # 옛 배정은 섞인 PR이어도 지금 compare 그대로다(소급 금지).
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior())
+        self.assertEqual(receipt.validate({"roster": legacy(self.r), "policy": POLICY}, self.rc(), POLICY,
+                                          runs_dir=self.runs)[:2], (True, []))
+        self.assertEqual(receipt.validate({"roster": legacy(self.r), "policy": POLICY}, self.rc(), POLICY)[:2], (True, []))
+
+    def test_codex_segment_then_claude_needs_a_cross_review(self):
+        # JAY-735형: 앞 Codex 구간(통과 리뷰 없음) + 이번 Claude. Codex 코드는 Claude(cross_reviewer)가 봐야 한다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior())
+        self.rejected("cross_reviews가 목록이 아님", self.rc())
+        self.assertEqual(self.check(self.rc(cross_reviews=[self.cross()]))[:2], (True, []))
+        codex = self.r["roles"]["reviewer"]
+        for bad, reason in (({"family": codex["family"], "model": codex["model"]}, "모델이 배정"),
+                            ({"head_sha": self.G}, "최종 head"), ({"session_id": "rev-1"}, "세션"),
+                            ({"session_id": "impl-1"}, "세션"), ({"unresolved_valid_findings": 1}, "미해결"),
+                            ({"verified_from_transcript": False}, "transcript"), ({"url": ""}, "문자열 필드")):
+            self.rejected(reason, self.rc(cross_reviews=[self.cross(**bad)]))
+        self.rejected("정확히 하나", self.rc(cross_reviews=[self.cross(), self.cross(session_id="cross-2")]))
+        self.rejected("정확히 하나", self.rc(cross_reviews=[self.cross(author="claude")]))
+        # 별칭 확인은 L 줄이 아닌 Claude 리뷰에서만 인정한다.
+        alias = self.cross(verified_from_transcript=None, alias_only=True)
+        self.assertEqual(self.check(self.rc(cross_reviews=[alias]))[:2], (True, []))
+        # 필요 없는 항목은 무시한다.
+        self.assertEqual(self.check(self.rc(cross_reviews=[self.cross(), {"author": "qwen"}]))[:2], (True, []))
+
+    def test_prior_pass_at_its_head_exempts_the_segment(self):
+        # JAY-735 실데이터형: 앞 blocked 영수증이 그 head(round_heads 마지막)에서 Claude 리뷰 0건이면 Codex 구간 면제.
+        review = {"url": "u", "family": "claude", "model": "claude-opus-5-5", "session_id": "r", "verified_from_transcript": True,
+                  "rounds": 3, "unresolved_valid_findings": 0, "round_heads": ["a" * 40, "b" * 40, self.G]}
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(review=review))
+        self.assertEqual(self.check(self.rc())[:2], (True, []))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual((chain["passed_by"], chain["authors"]), ("A", []))
+        self.assertEqual(chain["segments"][0]["why"], "passed_in A")
+        # 그 head에서 판정하지 않았거나 지적이 남았거나 회차가 없으면 면제하지 않는다.
+        for change in ({"round_heads": ["a" * 40, "b" * 40, "c" * 40]}, {"unresolved_valid_findings": 1}, {"rounds": 0},
+                       {"verified_from_transcript": False}, {"session_id": None}):
+            self.save("A", "2026-12-25T10:00:00+00:00", self.prior(review=dict(review, **change)))
+            self.rejected("cross_reviews", self.rc())
+        # 같은 계열(Codex) 리뷰의 통과는 Codex 구간을 면제하지 않는다.
+        same = dict(review, family="codex", model="gpt-6.1-sol")
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(review=same))
+        self.rejected("cross_reviews", self.rc())
+        # 통과 뒤에 쓴 구간은 면제하지 않는다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(review=review))
+        self.save("A2", "2026-12-25T10:30:00+00:00", self.prior(head="f" * 40))
+        self.rejected("cross_reviews", self.rc())
+        self.assertEqual(self.check(self.rc(cross_reviews=[self.cross()]))[:2], (True, []))
+
+    def test_completed_prior_cross_reviews_count_as_passes(self):
+        # 앞 완료 영수증의 교차 리뷰(그 head)도 통과 계열에 든다: Codex 리뷰 + Claude 교차 리뷰면 Claude·Codex 구간 모두 면제.
+        review = {"url": "u", "family": "codex", "model": "gpt-6.1-sol", "session_id": "r", "verified_from_transcript": True,
+                  "rounds": 1, "unresolved_valid_findings": 0}
+        cross = dict(self.cross(), head_sha=self.G)
+        self.save("A0", "2026-12-25T09:00:00+00:00", self.prior())
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(family="claude", status="completed", review=review,
+                                                                  cross_reviews=[cross]))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual((chain["passed_by"], chain["authors"]), ("A", []))
+        self.assertEqual(self.check(self.rc())[:2], (True, []))
+        # 교차 리뷰 head가 다르면 Codex 구간은 남는다(Claude 구간은 Codex 리뷰로 면제).
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(family="claude", status="completed", review=review,
+                                                                  cross_reviews=[dict(cross, head_sha=self.H)]))
+        self.assertEqual(receipt.lineage(str(self.runs), "B", 7)["authors"], ["codex"])
+
+    def test_mixed_pr_needs_two_reviews(self):
+        # JAY-758형: 앞 Claude 구간(head 없음, PR 있음 → 셈) + 이번 Codex 수정. 주 리뷰 Claude, 교차 리뷰 Codex.
+        r = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None, "claude")  # 구현 Codex
+        self.r = r
+        self.save("B", "2026-12-25T11:00:00+00:00")
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(family="claude", head=None))
+        self.rejected("cross_reviews", self.rc(r))
+        both = self.rc(r, cross_reviews=[self.cross("claude", r["roles"]["cross_reviewer"])])
+        self.assertEqual(r["roles"]["cross_reviewer"]["model"], "gpt-6.1-sol")
+        self.assertEqual(self.check(both, r)[:2], (True, []))
+
+    def test_other_pr_and_unrelated_runs_are_excluded(self):
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(pr=6))
+        self.save("C", "2026-12-25T10:00:00+00:00", self.prior(), issue="JAY-2")
+        self.save("D", "2026-12-25T12:00:00+00:00", self.prior())  # 이번 실행보다 늦음
+        self.save("E", "2026-12-25T10:00:00+00:00")  # 영수증 없음
+        self.save("F", "2026-12-25T10:00:00+00:00", self.prior(head=None, pr=None))
+        self.save("G", "2026-12-25T10:00:00+00:00", self.prior(fallback=[{"role": "implement", "reason": "inherited"}]))
+        self.save("H", "2026-12-25T10:00:00+00:00", self.prior(implement=None))
+        (self.runs / "I").mkdir()  # manifest 없음
+        self.assertEqual(self.check(self.rc())[:2], (True, []))
+        why = {s["run"]: s["why"] for s in receipt.lineage(str(self.runs), "B", 7)["segments"]}
+        self.assertEqual(why, {"A": "other_pr", "E": "no_final", "F": "no_head_or_pr", "G": "inherited", "H": "no_implement"})
+        # PR 번호를 모르면 다른 PR로 거르지 않는다.
+        self.assertEqual(receipt.lineage(str(self.runs), "B")["authors"], ["codex"])
+
+    def test_usage_switch_inside_a_prior_run_keeps_the_pre_switch_family(self):
+        # Codex Sol 리뷰 P1-1 재현: 앞 실행 A가 Codex로 쓰다 사용량 소진으로 Claude로 바뀌어 막혔다(f7962f55형).
+        # implement.family는 claude지만 전환 전 Codex 코드도 PR에 있으므로 이번 Claude 실행은 교차 리뷰가 필요하다.
+        switch = [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}]
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", fallback=switch))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual(chain["authors"], ["claude", "codex"])
+        self.assertEqual([(s["family"], s["source"], s["counted"]) for s in chain["segments"]],
+                         [("claude", ["implement"], True), ("codex", ["fallback"], True)])
+        self.rejected("cross_reviews가 목록이 아님", self.rc())
+        self.assertEqual(self.check(self.rc(cross_reviews=[self.cross()]))[:2], (True, []))
+        # 다른 PR 구간이면 계열마다 똑같이 빠진다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", pr=6, fallback=switch))
+        self.assertEqual({s["why"] for s in receipt.lineage(str(self.runs), "B", 7)["segments"]}, {"other_pr"})
+        # 앞 final의 lineage.authors도 그 실행의 작성 계열이다. 형식이 틀린 값은 세지 않는다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", lineage={"authors": ["codex"]}))
+        self.assertEqual(receipt.lineage(str(self.runs), "B", 7)["authors"], ["claude", "codex"])
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", lineage={"authors": "codex"}))
+        self.assertEqual(receipt.lineage(str(self.runs), "B", 7)["authors"], ["claude"])
+        # 이어받은 실행이어도 그 실행 안의 전환 전 계열은 센다. implement.family만 inherited로 빠진다.
+        inherited = [{"role": "implement", "reason": "inherited"}] + switch
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", fallback=inherited))
+        self.assertEqual([(s["family"], s["why"]) for s in receipt.lineage(str(self.runs), "B", 7)["segments"]],
+                         [("claude", "inherited"), ("codex", None)])
+
+    def test_prior_pass_exempts_each_family_of_a_switched_run(self):
+        # A(Codex→Claude 전환) 뒤 C가 같은 PR·head에서 Codex 리뷰를 통과했다면 C까지의 Claude 구간만 면제되고,
+        # Codex 구간은 통과 리뷰 계열(Codex)과 같으므로 남는다.
+        switch = [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}]
+        self.save("A", "2026-12-25T09:00:00+00:00", self.prior("claude", fallback=switch))
+        reviewer = POLICY["families"]["codex"]["models"]["heavy"]
+        review = {"family": "codex", "model": reviewer, "session_id": "rev-old", "head_sha": self.G,
+                  "unresolved_valid_findings": 0, "verified_from_transcript": True, "rounds": 1,
+                  "round_heads": [self.G]}
+        self.save("C", "2026-12-25T10:00:00+00:00", self.prior("claude", status="completed", review=review))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual(chain["passed_by"], "C")
+        self.assertEqual({(s["run"], s["family"]): s["why"] for s in chain["segments"]},
+                         {("A", "claude"): "passed_in C", ("A", "codex"): None, ("C", "claude"): "passed_in C"})
+        self.assertEqual(chain["authors"], ["codex"])
+
+    def test_inherited_other_family_head_is_reviewed_by_cross_reviewer(self):
+        # 새 배정에서 다른 계열(Codex) head를 이어받으면 주 리뷰어는 cross_reviewer(Claude Opus)다(D85 주의가 풀림).
+        before_roster = resolve.resolve(POLICY, "coo", "M", "auto", DAY - datetime.timedelta(hours=1), [], 0, None, "claude")
+        self.r, current = before_roster, self.r
+        prior = done(before_roster, run_id="A", issue_id="JAY-1", head_sha=self.H, pr_number=7, status="blocked")
+        del prior["review"]
+        self.save("A", "2026-12-25T10:00:00+00:00", prior)
+        self.r = current
+        impl = before_roster["roles"]["implement"]
+        cross = current["roles"]["cross_reviewer"]
+        rc = self.rc(implement={"family": impl["family"], "model": impl["model"]},
+                     review={"family": cross["family"], "model": cross["model"]},
+                     fallback=[{"role": "implement", "from": "claude", "to": "codex", "reason": "inherited", "from_run": "A"}])
+        self.assertEqual(self.check(rc)[:2], (True, []))
+        rejected = dict(rc, review=dict(rc["review"], family="codex", model="gpt-6.1-sol"))
+        self.rejected("리뷰 모델이 배정과 다름", rejected)
+        self.assertFalse(receipt.validate({"roster": legacy(current), "policy": POLICY}, rc, POLICY, runs_dir=self.runs)[0])
+
+    def test_receipt_and_fallback_add_authors(self):
+        self.rejected("cross_reviews", self.rc(lineage={"authors": ["codex"]}))
+        self.assertEqual(self.check(self.rc(lineage={"authors": ["codex"]}, cross_reviews=[self.cross()]))[:2], (True, []))
+        for bad in ({"authors": ["qwen"]}, {"authors": "codex"}, ["codex"]):
+            self.rejected("lineage.authors", self.rc(lineage=bad))
+        # 소진 전환으로 Codex가 먼저 구현하다 넘긴 실행도 Codex 작성분을 교차 리뷰한다.
+        r = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None, "claude")  # 구현 Codex
+        after = resolve.resolve(POLICY, "coo", "M", "auto", DAY, ["codex"], 1, None, "claude")  # 구현 Claude
+        self.r = r
+        self.save("B", "2026-12-25T11:00:00+00:00")
+        switched = self.rc(after, fallback=[{"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}])
+        self.rejected("cross_reviews", switched, r)
+        role = after["roles"]["cross_reviewer"]
+        self.assertEqual(role["family"], "claude")
+        self.assertEqual(self.check(dict(switched, cross_reviews=[self.cross("codex", role)]), r)[:2], (True, []))
+
+    def test_author_without_a_reviewer_must_stop(self):
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior(family="qwen"))
+        self.rejected("review_family_conflict", self.rc(cross_reviews=[self.cross("qwen")]))
+
+    def test_broken_or_symlinked_lineage_is_unverifiable(self):
+        self.save("A", "2026-12-25T10:00:00+00:00", manifest="{not json")
+        self.rejected("계보 manifest 오류 A", self.rc())
+        self.save("A", "2026-12-25T10:00:00+00:00", manifest='{"job": {"issue_id": "JAY-1"}}')
+        self.rejected("계보 manifest 오류 A", self.rc())
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior())
+        (self.runs / "A" / "receipt.final.json").write_text("[]")
+        self.rejected("계보 영수증 오류 A", self.rc())
+        (self.runs / "A" / "receipt.final.json").unlink()
+        os.symlink(str(self.runs / "A"), str(self.runs / "Z"))
+        self.rejected("symlink", self.rc())
+        os.unlink(str(self.runs / "Z"))
+        for run_id in (None, "../B", ".."):
+            self.rejected("run_id", dict(self.rc(), run_id=run_id))
+        self.rejected("manifest 없음", dict(self.rc(), run_id="nothing"))
+
+    def test_replay_reproduces_new_rosters(self):
+        import json
+        chosen = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None, "claude")
+        self.assertEqual(receipt.replay(json.loads(json.dumps(chosen)), [], POLICY)[0], chosen)
+        after = resolve.resolve(POLICY, "coo", "M", "auto", DAY, ["codex"], 1, None, "claude")
+        usage = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
+        self.assertEqual(receipt.replay(chosen, [usage], POLICY)[0], after)
+        # 옛 배정(키 없음)에는 review_family를 넘기지 않는다.
+        self.assertEqual(receipt.replay(legacy(chosen), [], POLICY)[0]["inputs"]["review_family"], None)
+
+    def test_lineage_cli(self):
+        import contextlib, io, json
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(["lineage", "--run-dir", str(self.runs / "B"), "--pr", "7"])
+        result = json.loads(out.getvalue())
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result["authors"], result["passed_by"], result["assignment"]), (["claude", "codex"], None, "new"))
+        self.assertEqual(result["required"]["claude"]["model"], "gpt-6.1-sol")
+        self.assertEqual(result["required"]["codex"]["model"], "claude-opus-5-5")
+        self.assertEqual(result["segments"][0]["counted"], True)
+        # 옛 배정에는 교차 리뷰어가 없어 null이다.
+        (self.runs / "B" / "assignment.json").write_text(json.dumps({"roster": legacy(self.r), "policy": POLICY}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            receipt.main(["lineage", "--run-dir", str(self.runs / "B"), "--pr", "7"])
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["assignment"], result["required"]["codex"]), ("legacy", None))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = receipt.main(["lineage", "--run-dir", str(self.runs / "nothing")])
+        self.assertEqual(code, 2)
+        self.assertIn("error", json.loads(out.getvalue()))
 
 
 if __name__ == "__main__":
