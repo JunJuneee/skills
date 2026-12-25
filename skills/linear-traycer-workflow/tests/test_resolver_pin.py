@@ -64,7 +64,7 @@ class ResolverPinTest(unittest.TestCase):
         self.table_patch.start()
         self.addCleanup(self.table_patch.stop)
         self.now = datetime.datetime.fromisoformat('2026-01-15T00:00:00+00:00')
-        self.roster = self.old.resolve(base.POLICY, 'seoulseeing', 'M', 'off', self.now, (), 0)
+        self.roster = self.old.resolve(base.POLICY, 'skills', 'M', 'off', self.now, (), 0)
         self.roster_no_burn = copy.deepcopy(self.roster)
 
     def git(self, *args, env=None):
@@ -87,7 +87,7 @@ class ResolverPinTest(unittest.TestCase):
         with patch.object(direct, '__file__', str(self.scripts / 'receipt.py')):
             expected, _, _ = direct.replay(stamped, [], base.POLICY)
         self.assertEqual(expected['roles']['reviewer']['model'], 'old-model')
-        self.assertNotEqual(base.resolve.resolve(base.POLICY, 'seoulseeing', 'M', 'off', self.now)['roles']['reviewer']['model'], 'old-model')
+        self.assertNotEqual(base.resolve.resolve(base.POLICY, 'skills', 'M', 'off', self.now)['roles']['reviewer']['model'], 'old-model')
         self.assertTrue(base.receipt.validate({'roster': stamped, 'policy': base.POLICY}, base.done(stamped), base.POLICY)[0])
         unstamped = copy.deepcopy(self.roster_no_burn)
         self.assertEqual(base.receipt.replay(unstamped, [], base.POLICY)[0], unstamped)
