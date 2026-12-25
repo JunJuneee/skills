@@ -130,7 +130,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 
 최종 head에서, PR에 코드를 쓴 계열 각각마다 그 계열과 다른 계열의 통과 리뷰가 있어야 한다. 이번 실행은 언제나 최종 head에서 새 리뷰를 한 번 이상 하며 리뷰를 생략하지 않는다. 이 규칙은 새 resolve.py가 만든 배정(`roles.cross_reviewer` 키와 `inputs.review_family` 키가 있음)에만 걸린다. 옛 배정은 위 표 그대로 대조한다.
 
-- **작성 계열.** 원장이 runs 폴더(이번 run 폴더의 부모)에서 같은 `job.issue_id`이고 `job.created_at`이 이번 실행보다 이른 실행의 `receipt.final.json`을 직접 읽는다. `implement.family`가 있고 `fallback` 첫 줄이 `inherited`가 아니며 40자리 `head_sha` 또는 정수 `pr_number`가 있는 실행을 작성 구간으로 센다. 두 영수증의 `pr_number`가 모두 정수이고 다르면 세지 않는다. 여기에 이번 실행의 구현 계열, `fallback`의 implement 줄 `from`(inherited 제외), 영수증 `lineage.authors`를 더한다. 조율자는 원장이 못 보는 계열(영수증 없이 남은 커밋 등)을 `lineage.authors`로 **더하기만** 한다. 빼지 못한다.
+- **작성 계열.** 원장이 runs 폴더(이번 run 폴더의 부모)에서 같은 `job.issue_id`이고 `job.created_at`이 이번 실행보다 이른 실행의 `receipt.final.json`을 직접 읽는다. 앞 실행마다 작성 계열은 `implement.family`, `fallback`의 implement 줄 `from`(inherited 제외, 한 실행 안의 사용량 전환으로 바뀌기 전 계열), 그 영수증의 `lineage.authors`(claude·codex 목록일 때)이고, 계열마다 한 구간이다. 40자리 `head_sha` 또는 정수 `pr_number`가 있는 실행의 구간을 센다. `fallback` 첫 줄이 `inherited`이면 `implement.family`에서만 온 구간은 세지 않는다. 두 영수증의 `pr_number`가 모두 정수이고 다르면 그 실행의 구간은 모두 세지 않는다. 앞 통과 면제도 계열마다 따로 본다. 여기에 이번 실행의 구현 계열, `fallback`의 implement 줄 `from`(inherited 제외), 영수증 `lineage.authors`를 더한다. 조율자는 원장이 못 보는 계열(영수증 없이 남은 커밋 등)을 `lineage.authors`로 **더하기만** 한다. 빼지 못한다.
 - **앞 통과 면제.** 같은 PR의 앞 영수증 가운데 그 head에서 리뷰를 통과한 가장 늦은 것(`review`의 family·model·session_id가 문자열, 미해결 0, 회차 1 이상, transcript 확인 또는 별칭 규칙, 40자리 head, completed이거나 `round_heads` 마지막이 그 head)까지의 구간은, 작성 계열이 그 통과 리뷰 계열(completed면 같은 head의 `cross_reviews` 계열 포함) 가운데 하나와 다르면 면제한다.
 - **확인.** 최종 리뷰 전에 `python3 scripts/receipt.py lineage --run-dir <이번 run 폴더> --pr <N>`을 돌린다. 출력의 `authors`가 작성 계열, `required`가 계열별 리뷰어(`null`이면 볼 리뷰어 없음)다. `segments`에 구간마다 센 이유나 빠진 이유(`why`: no_final, no_implement, inherited, no_head_or_pr, other_pr, passed_in <run>)가 있다.
 - **리뷰어.** 이번 구현 계열의 코드는 `review`(주 리뷰)가 본다. 다른 작성 계열 a의 코드는 `roles.cross_reviewer`(a와 다른 계열 = 이번 구현 계열의 새 세션)가 같은 최종 head에서 PR 전체를 본다. 다른 계열 head를 inherited로 이어받았으면 그 계열이 실제 구현 계열이므로 `cross_reviewer`가 주 리뷰어다.
@@ -145,7 +145,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 ```
 
   `session_id`는 implement·review 세션과 달라야 한다. 필요 없는 항목은 무시한다.
-- **계열 충돌로 멈춤.** 필요한 리뷰어가 없으면(`lineage`의 `required`가 `null`, 또는 옛 배정 실행이 다른 계열이 쓴 코드가 섞인 PR을 만남) 리뷰 전에 `status: "blocked"`, `blocked_kind: "review_family_conflict"`로 끝낸다. 이번 실행의 리뷰 회차는 0이고 `review.rounds`는 앞에서 이어받은 값 그대로 적는다. 이 종류로만 끝난 실행 뒤에는 병합기 `owner-resume --reapply-after`가 같은 오너 지시를 다시 적용할 수 있다(오너가 준 회차는 쓰지 않은 것으로 본다).
+- **계열 충돌로 멈춤.** 필요한 리뷰어가 없으면(`lineage`의 `required`가 `null`, 또는 옛 배정 실행이 다른 계열이 쓴 코드가 섞인 PR을 만남) 리뷰 전에 `status: "blocked"`, `blocked_kind: "review_family_conflict"`로 끝낸다. 이번 실행의 리뷰 회차는 0이고 `review.rounds`·`round_heads`는 바로 앞 실행 값 그대로 적는다(리뷰를 안 했으면 `review`를 비워도 된다). 이 종류로만 끝나고 리뷰를 0번 한 실행 뒤에만 병합기 `owner-resume --reapply-after`가 같은 오너 지시를 다시 적용할 수 있다(오너가 준 회차는 쓰지 않은 것으로 본다). `review.rounds`가 1 이상인데 바로 앞 같은 이슈 실행의 final `review.rounds`와 다르거나, 양쪽 `round_heads`가 다르거나, 앞 실행 final을 못 읽으면 재적용을 거부한다(`reapply_conflict_reviewed`).
 - **이슈별 리뷰 계열.** Linear 라벨 `review-claude`·`review-codex`(정책 `intake.review_family_labels`)를 사전 점검이 읽어 resolve `inputs.review_family`에 넣는다. 지정 계열 R이면 구현 첫 후보가 R이 아닌 계열이다(태우기·프로젝트 primary보다 앞선다). 라벨이 둘이면 실행하지 않는다. 병합기 `owner-resume`·`cap-triage`(①)의 `--review-family claude|codex`가 라벨을 단다.
 
 ## 실행 중 지킬 것
