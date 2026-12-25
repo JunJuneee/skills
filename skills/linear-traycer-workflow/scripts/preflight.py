@@ -139,6 +139,12 @@ def from_linear(node, repo, has_open_pr):
     }
 
 
+def review_families(issue, policy):
+    """이슈 라벨이 정한 리뷰 계열들(정렬). 라벨 review-claude·review-codex가 정책 intake.review_family_labels로 정한다."""
+    table = policy["intake"].get("review_family_labels") or {}
+    return sorted({table[label.lower()] for label in issue.get("labels", []) if label.lower() in table})
+
+
 def check(issue, policy, project=None):
     intake = dict(policy["intake"])
     # 프로젝트가 따로 정한 ready 상태와 완료 기준 제목이 있으면 그것을 쓴다.
@@ -158,6 +164,8 @@ def check(issue, policy, project=None):
     held = [label for label in labels if label in intake["control_labels"]]
     if held:
         reasons.append("제어 라벨: " + ", ".join(held))
+    if len(review_families(issue, policy)) > 1:
+        reasons.append("리뷰 계열 라벨이 둘 이상")
     if issue.get("children") or "epic:" in title.lower():
         reasons.append("에픽 또는 하위 이슈가 있는 상위 이슈")
     if issue.get("has_open_pr"):
@@ -221,7 +229,9 @@ def main(argv=None):
             burn = resolver.read_burn(policy)
         except ValueError as exc:
             p.error(str(exc))
-        roster = resolver.resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
+        chosen = review_families(issue, policy)
+        roster = resolver.resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn,
+                                  review_family=chosen[0] if chosen else None)
         result["roster"] = roster
         # 영수증을 발송 때의 정책으로 대조할 수 있게 병합된 정책을 함께 돌려준다.
         result["policy"] = policy

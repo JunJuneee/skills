@@ -2,10 +2,12 @@
 """완료 영수증이 실행 명세의 배정대로 수행됐는지 대조한다. 모델을 부르지 않는다.
 
     receipt.py validate --manifest runs/<id>/manifest.json --receipt runs/<id>/receipt.json
+    receipt.py lineage --run-dir runs/<id> [--pr N]   # 최종 리뷰 전 작성 계열과 계열별 리뷰어(D88b)
 
 명세의 `roster`와 `policy`는 발송 때 `preflight.py`가 돌려준 값이다. PR 상태나 Linear 상태 확인은
 실행기가 한다. inherited는 코드 변경 없이 앞 실행 head를 이어받은 기록이다. 영수증 경로의 부모의 부모(runs)에서
 앞 manifest·배정·영수증을 읽어 대조하며 at·policy_digest는 검사하지 않는다.
+새 배정(roles.cross_reviewer 키)은 같은 runs에서 같은 이슈의 앞 영수증을 읽어 작성 계열마다 다른 계열의 통과 리뷰를 요구한다.
 배정 `resolver` 도장은 원장 checkout HEAD에서 닿는 resolve.py 이력이나 LEGACY_RESOLVERS에 있는 blob만 실행한다.
 종료 코드는 0 통과, 2 불일치(읽을 수 없는 입력 포함)다.
 """
@@ -287,8 +289,10 @@ def replay(roster, fallback, policy, current_policy=None, *, runs_dir=None, rece
     def compute():
         args = [policy, roster["project"], roster["lane"], roster["night_roster"], now,
                 resolver.parse_exhausted(",".join(exhausted), policy), switches]
-        if "burn" in inputs:
-            args.append(inputs["burn"])
+        if "burn" in inputs or "review_family" in inputs:
+            args.append(inputs.get("burn"))
+        if "review_family" in inputs:  # D88b 새 배정만. 옛 blob에는 넘기지 않는다.
+            args.append(inputs["review_family"])
         return call_resolver(mod, mod.resolve, *args)
 
     current = compute()
@@ -537,6 +541,186 @@ def blocked_escalation_skip(manifest, receipt, current_policy, *, runs_dir=None)
     return escalation_skip(expected, escalated, review, receipt.get("head_sha"))
 
 
+RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def _when(value):
+    """시간대 있는 ISO 시각(Z 허용). 아니면 ValueError·TypeError."""
+    if not isinstance(value, str):
+        raise TypeError("시각이 문자열이 아님")
+    at = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if at.tzinfo is None:
+        raise ValueError("시각에 시간대가 없음")
+    return at
+
+
+def _lineage_json(path, what, run):
+    """계보 파일 하나. 없으면 None, symlink·JSON 오류는 Mismatch, 읽기 실패는 EnvironmentUnverifiable."""
+    try:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise Mismatch("대조 불가: 계보 경로가 symlink임: %s" % run)
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except ValueError as exc:
+        raise Mismatch("대조 불가: 계보 %s 오류 %s" % (what, run)) from exc
+    except OSError as exc:
+        raise EnvironmentUnverifiable("대조 불가: 계보 파일을 읽을 수 없음: %s" % type(exc).__name__) from exc
+
+
+def review_evidence_ok(item, lanes):
+    """리뷰 기록의 실행 모델 확인: transcript 확인, 또는 L 줄이 아닌 Claude 리뷰의 별칭 확인(compare와 같은 규칙)."""
+    if item.get("alias_only") is True:
+        return item.get("family") == "claude" and "L" not in lanes
+    return item.get("verified_from_transcript") is True
+
+
+def _passing(item, head, lanes):
+    """앞 영수증의 리뷰 항목이 그 head에서 통과한 기록인가(회차는 따로 본다)."""
+    return (isinstance(item, dict) and all(text(item.get(key)) for key in ("family", "model", "session_id"))
+            and type(item.get("unresolved_valid_findings")) is int and item["unresolved_valid_findings"] == 0
+            and review_evidence_ok(item, lanes) and isinstance(head, str))
+
+
+def passed_families(final):
+    """앞 영수증이 그 head에서 리뷰를 통과했으면 통과로 인정하는 리뷰 계열들, 아니면 빈 집합(D88b '앞 통과')."""
+    head = final.get("head_sha")
+    head = head.lower() if isinstance(head, str) and SHA.fullmatch(head) else None
+    lanes = {final.get("lane")}
+    review = final.get("review")
+    if not _passing(review, head, lanes) or type(review.get("rounds")) is not int or review["rounds"] < 1:
+        return set()
+    if final.get("status") != "completed":
+        # 차단도 마지막 회차 head가 영수증 head와 같고 미해결 0건이면 그 head에서 통과로 본다(리뷰 상한 분류 ①과 같은 뜻).
+        heads = review.get("round_heads")
+        if not (isinstance(heads, list) and heads and isinstance(heads[-1], str) and heads[-1].lower() == head):
+            return set()
+        return {review["family"]}
+    families = {review["family"]}
+    for item in final.get("cross_reviews") or [] if isinstance(final.get("cross_reviews"), list) else []:
+        other = item.get("head_sha") if isinstance(item, dict) else None
+        if _passing(item, head, lanes) and isinstance(other, str) and other.lower() == head:
+            families.add(item["family"])
+    return families
+
+
+def lineage(runs_dir, run_id, pr_number=None):
+    """이번 실행보다 먼저 만든 같은 이슈 실행들의 작성 구간(D88b). compare와 `receipt.py lineage`가 같이 쓴다.
+
+    반환은 {"segments": [...], "passed_by": run|None, "authors": [...]}다. segments는 만든 시각 순이고
+    counted가 참인 구간의 계열이 authors다. 같은 PR의 그 head에서 리뷰를 통과한 가장 늦은 앞 영수증(passed_by)까지의
+    구간 가운데 그 통과 리뷰 계열 중 하나와 다른 계열이 쓴 구간은 면제한다(why: passed_in <run>).
+    """
+    if runs_dir is None:
+        raise Mismatch("대조 불가: 작성 계보를 읽을 runs 폴더 없음")
+    if not isinstance(run_id, str) or not RUN_NAME.fullmatch(run_id) or run_id in (".", ".."):
+        raise Mismatch("대조 불가: 계보를 읽을 이번 실행 run_id가 없거나 올바르지 않음")
+    pr = pr_number if type(pr_number) is int else None
+    try:
+        here = _lineage_json(os.path.join(runs_dir, run_id, "manifest.json"), "manifest", run_id)
+        if here is None:
+            raise Mismatch("대조 불가: 계보를 읽을 이번 실행 manifest 없음: %s" % run_id)
+        try:
+            issue, created = here["job"]["issue_id"], _when(here["job"]["created_at"])
+            if not text(issue):
+                raise ValueError("issue_id 없음")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise Mismatch("대조 불가: 계보 manifest 오류 %s" % run_id) from exc
+        found = []
+        for name in sorted(os.listdir(runs_dir)):
+            path = os.path.join(runs_dir, name)
+            if name == run_id:
+                continue
+            if stat.S_ISLNK(os.lstat(path).st_mode):
+                raise Mismatch("대조 불가: 계보 경로가 symlink임: %s" % name)
+            if not os.path.isdir(path):
+                continue
+            manifest = _lineage_json(os.path.join(path, "manifest.json"), "manifest", name)
+            if manifest is None:
+                continue
+            try:
+                job = manifest["job"]
+                if job.get("issue_id") != issue:
+                    continue
+                at = _when(job["created_at"])
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise Mismatch("대조 불가: 계보 manifest 오류 %s" % name) from exc
+            if at >= created:
+                continue
+            final = _lineage_json(os.path.join(path, "receipt.final.json"), "영수증", name)
+            if final is not None and not isinstance(final, dict):
+                raise Mismatch("대조 불가: 계보 영수증 오류 %s" % name)
+            found.append((at, name, job["created_at"], final))
+    except OSError as exc:
+        raise EnvironmentUnverifiable("대조 불가: 계보 폴더를 읽을 수 없음: %s" % type(exc).__name__) from exc
+    found.sort(key=lambda item: (item[0], item[1]))
+
+    segments, passed_by, passed_at, passed = [], None, None, set()
+    for at, name, stamp, final in found:
+        segment = {"run": name, "created_at": stamp, "status": None, "family": None, "head_sha": None,
+                   "pr_number": None, "counted": False, "why": None}
+        segments.append(segment)
+        if final is None:
+            segment["why"] = "no_final"
+            continue
+        implement, records = final.get("implement"), final.get("fallback")
+        head, number = final.get("head_sha"), final.get("pr_number")
+        segment.update(status=final.get("status"),
+                       family=implement.get("family") if isinstance(implement, dict) and text(implement.get("family")) else None,
+                       head_sha=head if isinstance(head, str) and SHA.fullmatch(head) else None,
+                       pr_number=number if type(number) is int else None)
+        first = records[0] if isinstance(records, list) and records else None
+        if segment["family"] is None:
+            segment["why"] = "no_implement"
+        elif isinstance(first, dict) and first.get("reason") == "inherited":
+            segment["why"] = "inherited"
+        elif segment["head_sha"] is None and segment["pr_number"] is None:
+            segment["why"] = "no_head_or_pr"
+        elif pr is not None and segment["pr_number"] is not None and segment["pr_number"] != pr:
+            segment["why"] = "other_pr"
+        else:
+            segment["counted"] = True
+        if pr is not None and segment["pr_number"] == pr:
+            families = passed_families(final)
+            if families:
+                passed_by, passed_at, passed = name, at, families
+    if passed_by is not None:
+        for (at, _name, _stamp, _final), segment in zip(found, segments):
+            if segment["counted"] and at <= passed_at and any(f != segment["family"] for f in passed):
+                segment.update(counted=False, why="passed_in " + passed_by)
+    authors = sorted({segment["family"] for segment in segments if segment["counted"]})
+    return {"segments": segments, "passed_by": passed_by, "authors": authors}
+
+
+def reviewer_for(expected, family):
+    """작성 계열 family의 코드를 볼 배정 리뷰어. 구현 계열이면 reviewer, 그 짝 주간 계열이면 cross_reviewer, 아니면 None."""
+    roles = expected["roles"]
+    implemented = (roles.get("implement") or {}).get("family")
+    if family == implemented:
+        return roles.get("reviewer")
+    if implemented in resolver.DAY_PAIR and resolver.DAY_PAIR[implemented] == family:
+        return roles.get("cross_reviewer")
+    return None
+
+
+def receipt_authors(receipt):
+    """(영수증이 더한 작성 계열들, 형식 사유 또는 None). lineage.authors와 implement 전환 기록의 from(inherited 제외)."""
+    families, problem = set(), None
+    extra = receipt.get("lineage")
+    if extra is not None:
+        authors = extra.get("authors", []) if isinstance(extra, dict) else None
+        if not isinstance(authors, list) or not all(a in resolver.DAY_PAIR for a in authors):
+            problem = "영수증 lineage.authors는 claude·codex 문자열 목록이어야 함"
+        else:
+            families.update(authors)
+    for entry in receipt.get("fallback") or []:
+        if (isinstance(entry, dict) and entry.get("role") == "implement" and entry.get("reason") != "inherited"
+                and text(entry.get("from"))):
+            families.add(entry["from"])
+    return families, problem
+
+
 def validate(manifest, receipt, current_policy, *, runs_dir=None):
     """(통과 여부, 사유 목록, 참고). roster 키가 아예 없는 옛 명세는 대조하지 않고 통과시킨다."""
     if not isinstance(manifest, dict) or not isinstance(receipt, dict):
@@ -597,9 +781,13 @@ def compare(manifest, receipt, current_policy, *, runs_dir=None):
     skipped = escalation_skip(expected, escalated, review, receipt.get("head_sha"))
     if skipped:
         reasons.append(skipped)
-    reviewer = roles.get("reviewer")
+    crossed = "cross_reviewer" in roster["roles"]  # D88b 새 배정만 작성 계보를 대조한다(옛 배정은 그대로)
+    # 새 배정의 주 리뷰어는 실제 구현 계열의 코드를 볼 리뷰어다(다른 계열 head를 이어받았으면 cross_reviewer).
+    reviewer = reviewer_for(expected, actual["family"]) if crossed and actual else roles.get("reviewer")
     if not same_role(review, reviewer):
         reasons.append("리뷰 모델이 배정과 다름: %s/%s" % (review["family"], review["model"]))
+    if crossed:
+        reasons += cross_review_reasons(expected, actual, receipt, runs_dir, lane, roster["lane"])
 
     if review["session_id"] == implement["session_id"]:
         reasons.append("리뷰 세션이 구현 세션과 같음")
@@ -627,6 +815,101 @@ def compare(manifest, receipt, current_policy, *, runs_dir=None):
     return reasons
 
 
+def cross_review_reasons(expected, actual, receipt, runs_dir, lane, roster_lane):
+    """작성 계열마다 다른 계열의 통과 리뷰가 최종 head에 있는가(D88b). 주 리뷰는 compare가 따로 본다."""
+    reasons = []
+    chain = lineage(runs_dir, receipt.get("run_id"), receipt.get("pr_number"))
+    added, problem = receipt_authors(receipt)
+    if problem:
+        reasons.append(problem)
+    authors = set(chain["authors"]) | added | ({actual["family"]} if actual else set())
+    needed = sorted(authors - ({actual["family"]} if actual else set()))
+    if not needed:
+        return reasons
+    items = receipt.get("cross_reviews")
+    if not isinstance(items, list):
+        items = []
+        reasons.append("다른 계열이 쓴 코드(%s)가 있는데 cross_reviews가 목록이 아님" % ", ".join(needed))
+    implement, review = receipt.get("implement") or {}, receipt.get("review") or {}
+    head = receipt.get("head_sha")
+    for author in needed:
+        want = reviewer_for(expected, author)
+        if want is None:
+            reasons.append("작성 계열 %s의 코드를 리뷰할 계열이 없음(review_family_conflict로 멈춰야 함)" % author)
+            continue
+        matches = [item for item in items if isinstance(item, dict) and item.get("author") == author]
+        if len(matches) != 1:
+            reasons.append("작성 계열 %s의 교차 리뷰(cross_reviews author=%s)가 정확히 하나가 아님: %d개"
+                           % (author, author, len(matches)))
+            continue
+        item = matches[0]
+        label = "교차 리뷰(author=%s)" % author
+        bad = [key for key in ("url", "family", "model", "session_id") if not text(item.get(key))]
+        if bad:
+            reasons.append("%s의 문자열 필드가 없거나 올바르지 않음: %s" % (label, ", ".join(bad)))
+            continue
+        if not same_role(item, want):
+            reasons.append("%s 모델이 배정(%s/%s)과 다름: %s/%s"
+                           % (label, want["family"], want["model"], item["family"], item["model"]))
+        if item["session_id"] in (implement.get("session_id"), review.get("session_id")):
+            reasons.append("%s 세션이 구현 또는 주 리뷰 세션과 같음" % label)
+        other = item.get("head_sha")
+        if not (isinstance(head, str) and SHA.fullmatch(head) and isinstance(other, str)
+                and other.lower() == head.lower()):
+            reasons.append("%s의 head_sha가 영수증 head_sha(최종 head)와 다름" % label)
+        unresolved = item.get("unresolved_valid_findings")
+        if type(unresolved) is not int or unresolved != 0:
+            reasons.append("%s의 미해결 유효 지적이 정수 0이 아님" % label)
+        if not review_evidence_ok(item, {lane, roster_lane}):
+            reasons.append("%s 실행 모델을 transcript로 확인하지 않음(별칭 확인은 L 줄이 아닌 Claude만)" % label)
+    return reasons
+
+
+def lineage_report(run_dir, pr_number=None, current_policy=None):
+    """`receipt.py lineage` 출력. 이번 실행 계열(receipt.json의 implement, 없으면 배정 구현)과 영수증이 더한 계열을 합친다."""
+    run_dir = os.path.abspath(run_dir)
+    runs_dir, run_id = os.path.dirname(run_dir), os.path.basename(run_dir)
+    manifest = _lineage_json(os.path.join(run_dir, "manifest.json"), "manifest", run_id)
+    if not isinstance(manifest, dict):
+        raise Mismatch("대조 불가: 계보를 읽을 이번 실행 manifest 없음: %s" % run_id)
+    try:
+        assignment = (manifest.get("issue_snapshot") or {}).get("policy_assignment")
+        dispatched = _lineage_json(assignment, "배정", run_id) if text(assignment) else None
+        roster = dispatched["roster"] if isinstance(dispatched, dict) else None
+    except (KeyError, TypeError) as exc:
+        raise Mismatch("대조 불가: 계보 배정 오류 %s" % run_id) from exc
+    current = _lineage_json(os.path.join(run_dir, "receipt.json"), "영수증", run_id)
+    current = current if isinstance(current, dict) else {}
+    if pr_number is None and type(current.get("pr_number")) is int:
+        pr_number = current["pr_number"]
+    chain = lineage(runs_dir, run_id, pr_number)
+    expected, family, notes = roster, None, []
+    if roster is not None:
+        family = (roster["roles"].get("implement") or {}).get("family")
+        records = current.get("fallback", [])
+        if records and isinstance(records, list):
+            try:
+                policy = dispatch_policy(dispatched, roster, current_policy)
+                expected, actual, _ = replay(roster, records, policy, current_policy, runs_dir=runs_dir,
+                                             receipt=dict(current, run_id=run_id))
+                family = actual["family"] if actual else family
+            except Mismatch as exc:
+                notes.append("전환 기록을 재생하지 못해 발송 배정으로 계산함: %s" % exc)
+    implement = current.get("implement")
+    if isinstance(implement, dict) and text(implement.get("family")):
+        family = implement["family"]
+    added, problem = receipt_authors(current)
+    if problem:
+        notes.append(problem)
+    authors = sorted(set(chain["authors"]) | added | ({family} if family else set()))
+    required = {a: (reviewer_for(expected, a) if expected is not None else None) for a in authors}
+    out = dict(chain, authors=authors, required=required, implement_family=family, pr_number=pr_number,
+               assignment="new" if roster is not None and "cross_reviewer" in roster["roles"] else "legacy")
+    if notes:
+        out["notes"] = notes
+    return out
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
@@ -638,8 +921,23 @@ def main(argv=None):
     b.add_argument("--manifest", required=True)
     b.add_argument("--receipt", required=True)
     b.add_argument("--policy")
+    g = sub.add_parser("lineage", help="최종 리뷰 전에 이 PR의 작성 계열과 계열별 리뷰어를 본다(D88b)")
+    g.add_argument("--run-dir", required=True)
+    g.add_argument("--pr", type=int)
+    g.add_argument("--policy")
     args = p.parse_args(argv)
 
+    if args.command == "lineage":
+        try:
+            result = lineage_report(args.run_dir, args.pr, resolver.load_policy(args.policy))
+            code = 0
+        except Mismatch as exc:
+            result, code = {"error": str(exc)}, 2
+        except (OSError, ValueError) as exc:
+            result, code = {"error": "읽을 수 없음: %s" % type(exc).__name__}, 2
+        json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\n")
+        return code
     try:
         with open(args.manifest, encoding="utf-8") as f:
             manifest = json.load(f)

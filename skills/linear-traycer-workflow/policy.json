@@ -59,6 +59,7 @@
   "fallback": {"max_switches_per_issue": 2, "notify_after_wait_hours": 6},
   "session_context_cap": 200000,
   "intake": {
+    "review_family_labels": {"review-claude": "claude", "review-codex": "codex"},
     "ready_states": ["Todo"],
     "criteria_headings": ["완료 기준", "acceptance criteria", "AC"],
     "control_labels": ["owner-action", "needs-confirm", "agent-hold", "hold", "blocked", "agent-running"],

@@ -135,7 +135,7 @@ class ResolveTest(unittest.TestCase):
         for checker in result["roles"]["critics"] + [result["roles"]["reviewer"]]:
             self.assertEqual(checker["model"], "claude-opus-5-5")
             self.assertTrue(checker["same_family"])
-        self.assertEqual(len(result["notes"]), 3)
+        self.assertEqual(len([note for note in result["notes"] if note != resolve.CROSS_NOTE]), 3)
 
     def test_high_risk_waits_instead_of_same_family(self):
         result = run(lane="L", switch="off", exhausted=["codex"])
@@ -458,3 +458,62 @@ class BurnTest(unittest.TestCase):
             self.assertIsNone(resolve.read_burn(policy, env={}))
             self.assertEqual(resolve.read_burn(policy, env={"BURN_FAMILY": "claude"})["family"], "claude")
 
+
+
+class ReviewFamilyTest(unittest.TestCase):
+    """D88b: 이슈 라벨 review-claude·review-codex가 리뷰 계열을 정하고, 새 배정은 cross_reviewer를 늘 갖는다."""
+
+    def test_label_sets_the_review_family(self):
+        plain = run(project="coo")
+        self.assertEqual(families(plain), ("claude", ["codex"], "codex"))
+        self.assertIsNone(plain["inputs"]["review_family"])
+        chosen = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None, "claude")
+        self.assertEqual(families(chosen), ("codex", ["claude"], "claude"))
+        self.assertEqual(chosen["inputs"]["review_family"], "claude")
+        self.assertIn("이슈 지정 리뷰 계열: claude → 구현 첫 후보 codex", chosen["notes"])
+        # 태우기보다 앞선다. 지정 계열이 아닌 쪽이 소진되면 지정 계열이 구현하고 교차 리뷰가 독립성을 맡는다.
+        burned = resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, resolve.parse_burn("claude"), "claude")
+        self.assertEqual(burned["roles"]["implement"]["family"], "codex")
+        moved = resolve.resolve(POLICY, "coo", "M", "auto", DAY, ["codex"], 1, None, "claude")
+        self.assertEqual(moved["roles"]["implement"]["family"], "claude")
+        with self.assertRaises(ValueError):
+            resolve.resolve(POLICY, "coo", "M", "auto", DAY, [], 0, None, "qwen")
+
+    def test_cross_reviewer_is_the_implement_family(self):
+        for lane in ("S", "M", "L"):
+            result = run(project="coo", lane=lane)
+            cross = result["roles"]["cross_reviewer"]
+            self.assertEqual((cross["family"], cross["model"]), ("claude", "claude-opus-5-5"), lane)
+            self.assertIn(resolve.CROSS_NOTE, result["notes"])
+        codex = run(project="skills")["roles"]["cross_reviewer"]
+        self.assertEqual((codex["family"], codex["model"]), ("codex", "gpt-6.1-sol"))
+        # 야간 중국 모델 구현이면 주간 짝이 없어 None이다. 키는 그래도 있다.
+        night = run(now=NIGHT)
+        self.assertEqual(night["roles"]["implement"]["family"], "qwen")
+        self.assertIn("cross_reviewer", night["roles"])
+        self.assertIsNone(night["roles"]["cross_reviewer"])
+        # 대기 배정에도 키가 있다.
+        self.assertIn("cross_reviewer", run(switches=9)["roles"])
+
+    def test_preflight_reads_review_labels(self):
+        self.assertEqual(preflight.review_families(issue(labels=["Review-Codex", "lane-s"]), POLICY), ["codex"])
+        self.assertEqual(preflight.check(issue(labels=["review-claude"]), POLICY), ("M", []))
+        lane, why = preflight.check(issue(labels=["review-claude", "review-codex"]), POLICY)
+        self.assertIn("리뷰 계열 라벨이 둘 이상", why)
+        # 옛 정책 스냅숏(표가 없음)도 읽는다.
+        old = json.loads(json.dumps(POLICY))
+        del old["intake"]["review_family_labels"]
+        self.assertEqual(preflight.review_families(issue(labels=["review-claude"]), old), [])
+
+    def test_preflight_cli_passes_the_label_to_resolve(self):
+        import io
+        from unittest import mock
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(issue(labels=["review-codex"])))), \
+                mock.patch("sys.stdout", out), mock.patch.object(resolve, "LOCAL_OVERRIDE", None), \
+                mock.patch.object(resolve, "read_burn", return_value=None):
+            code = preflight.main(["--project", "coo", "--now", "2026-11-22T14:00", "--night-roster", "off"])
+        roster = json.loads(out.getvalue())["roster"]
+        self.assertEqual(code, 0)
+        self.assertEqual(roster["inputs"]["review_family"], "codex")
+        self.assertEqual(families(roster), ("claude", ["codex"], "codex"))
