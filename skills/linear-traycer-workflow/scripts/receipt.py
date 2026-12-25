@@ -608,8 +608,9 @@ def passed_families(final):
 def lineage(runs_dir, run_id, pr_number=None):
     """이번 실행보다 먼저 만든 같은 이슈 실행들의 작성 구간(D88b). compare와 `receipt.py lineage`가 같이 쓴다.
 
-    반환은 {"segments": [...], "passed_by": run|None, "authors": [...]}다. segments는 만든 시각 순이고
-    counted가 참인 구간의 계열이 authors다. 같은 PR의 그 head에서 리뷰를 통과한 가장 늦은 앞 영수증(passed_by)까지의
+    반환은 {"segments": [...], "passed_by": run|None, "authors": [...]}다. segments는 만든 시각 순이고 앞 실행마다
+    작성 계열(implement.family, 비-inherited implement 전환의 from, 형식이 맞는 lineage.authors) 하나에 한 줄이며
+    source가 그 근거다. counted가 참인 구간의 계열이 authors다. 같은 PR의 그 head에서 리뷰를 통과한 가장 늦은 앞 영수증(passed_by)까지의
     구간 가운데 그 통과 리뷰 계열 중 하나와 다른 계열이 쓴 구간은 면제한다(why: passed_in <run>).
     """
     if runs_dir is None:
@@ -656,37 +657,56 @@ def lineage(runs_dir, run_id, pr_number=None):
         raise EnvironmentUnverifiable("대조 불가: 계보 폴더를 읽을 수 없음: %s" % type(exc).__name__) from exc
     found.sort(key=lambda item: (item[0], item[1]))
 
-    segments, passed_by, passed_at, passed = [], None, None, set()
+    segments, stamps, passed_by, passed_at, passed = [], [], None, None, set()
     for at, name, stamp, final in found:
-        segment = {"run": name, "created_at": stamp, "status": None, "family": None, "head_sha": None,
-                   "pr_number": None, "counted": False, "why": None}
-        segments.append(segment)
+        base = {"run": name, "created_at": stamp, "status": None, "family": None, "head_sha": None,
+                "pr_number": None, "source": [], "counted": False, "why": None}
         if final is None:
-            segment["why"] = "no_final"
+            segments.append(dict(base, why="no_final"))
+            stamps.append(at)
             continue
         implement, records = final.get("implement"), final.get("fallback")
         head, number = final.get("head_sha"), final.get("pr_number")
-        segment.update(status=final.get("status"),
-                       family=implement.get("family") if isinstance(implement, dict) and text(implement.get("family")) else None,
-                       head_sha=head if isinstance(head, str) and SHA.fullmatch(head) else None,
-                       pr_number=number if type(number) is int else None)
+        base.update(status=final.get("status"),
+                    head_sha=head if isinstance(head, str) and SHA.fullmatch(head) else None,
+                    pr_number=number if type(number) is int else None)
         first = records[0] if isinstance(records, list) and records else None
-        if segment["family"] is None:
-            segment["why"] = "no_implement"
-        elif isinstance(first, dict) and first.get("reason") == "inherited":
-            segment["why"] = "inherited"
-        elif segment["head_sha"] is None and segment["pr_number"] is None:
-            segment["why"] = "no_head_or_pr"
-        elif pr is not None and segment["pr_number"] is not None and segment["pr_number"] != pr:
-            segment["why"] = "other_pr"
-        else:
-            segment["counted"] = True
-        if pr is not None and segment["pr_number"] == pr:
+        inherited = isinstance(first, dict) and first.get("reason") == "inherited"
+        # 작성 계열 = implement.family ∪ 비-inherited implement 전환의 from ∪ 형식이 맞는 lineage.authors.
+        # 한 실행 안에서 사용량 전환으로 계열이 바뀌면 바뀌기 전 계열도 그 실행의 작성 구간이다.
+        sources = {}
+        if isinstance(implement, dict) and text(implement.get("family")):
+            sources.setdefault(implement["family"], []).append("implement")
+        for entry in records if isinstance(records, list) else []:
+            if (isinstance(entry, dict) and entry.get("role") == "implement" and entry.get("reason") != "inherited"
+                    and text(entry.get("from"))):
+                sources.setdefault(entry["from"], []).append("fallback")
+        extra = final.get("lineage")
+        authors = extra.get("authors") if isinstance(extra, dict) else None
+        if isinstance(authors, list) and all(a in resolver.DAY_PAIR for a in authors):
+            for family in authors:
+                sources.setdefault(family, []).append("lineage")
+        if not sources:
+            segments.append(dict(base, why="no_implement"))
+            stamps.append(at)
+        for family in sorted(sources):
+            segment = dict(base, family=family, source=sorted(set(sources[family])))
+            if segment["source"] == ["implement"] and inherited:
+                segment["why"] = "inherited"
+            elif segment["head_sha"] is None and segment["pr_number"] is None:
+                segment["why"] = "no_head_or_pr"
+            elif pr is not None and segment["pr_number"] is not None and segment["pr_number"] != pr:
+                segment["why"] = "other_pr"
+            else:
+                segment["counted"] = True
+            segments.append(segment)
+            stamps.append(at)
+        if pr is not None and base["pr_number"] == pr:
             families = passed_families(final)
             if families:
                 passed_by, passed_at, passed = name, at, families
     if passed_by is not None:
-        for (at, _name, _stamp, _final), segment in zip(found, segments):
+        for at, segment in zip(stamps, segments):
             if segment["counted"] and at <= passed_at and any(f != segment["family"] for f in passed):
                 segment.update(counted=False, why="passed_in " + passed_by)
     authors = sorted({segment["family"] for segment in segments if segment["counted"]})

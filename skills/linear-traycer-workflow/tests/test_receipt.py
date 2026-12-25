@@ -1212,9 +1212,6 @@ def test_what_if_snapshot_and_repair(tmp_path, monkeypatch, capsys):
     assert resolve.snapshot_dir() == os.path.expanduser("~/.traycer/policy-snapshots")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class LineageTest(unittest.TestCase):
     """D88b: 새 배정(roles.cross_reviewer 키)만 작성 계열마다 다른 계열의 통과 리뷰를 최종 head에서 요구한다."""
@@ -1367,6 +1364,47 @@ class LineageTest(unittest.TestCase):
         # PR 번호를 모르면 다른 PR로 거르지 않는다.
         self.assertEqual(receipt.lineage(str(self.runs), "B")["authors"], ["codex"])
 
+    def test_usage_switch_inside_a_prior_run_keeps_the_pre_switch_family(self):
+        # Codex Sol 리뷰 P1-1 재현: 앞 실행 A가 Codex로 쓰다 사용량 소진으로 Claude로 바뀌어 막혔다(f7962f55형).
+        # implement.family는 claude지만 전환 전 Codex 코드도 PR에 있으므로 이번 Claude 실행은 교차 리뷰가 필요하다.
+        switch = [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}]
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", fallback=switch))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual(chain["authors"], ["claude", "codex"])
+        self.assertEqual([(s["family"], s["source"], s["counted"]) for s in chain["segments"]],
+                         [("claude", ["implement"], True), ("codex", ["fallback"], True)])
+        self.rejected("cross_reviews가 목록이 아님", self.rc())
+        self.assertEqual(self.check(self.rc(cross_reviews=[self.cross()]))[:2], (True, []))
+        # 다른 PR 구간이면 계열마다 똑같이 빠진다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", pr=6, fallback=switch))
+        self.assertEqual({s["why"] for s in receipt.lineage(str(self.runs), "B", 7)["segments"]}, {"other_pr"})
+        # 앞 final의 lineage.authors도 그 실행의 작성 계열이다. 형식이 틀린 값은 세지 않는다.
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", lineage={"authors": ["codex"]}))
+        self.assertEqual(receipt.lineage(str(self.runs), "B", 7)["authors"], ["claude", "codex"])
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", lineage={"authors": "codex"}))
+        self.assertEqual(receipt.lineage(str(self.runs), "B", 7)["authors"], ["claude"])
+        # 이어받은 실행이어도 그 실행 안의 전환 전 계열은 센다. implement.family만 inherited로 빠진다.
+        inherited = [{"role": "implement", "reason": "inherited"}] + switch
+        self.save("A", "2026-12-25T10:00:00+00:00", self.prior("claude", fallback=inherited))
+        self.assertEqual([(s["family"], s["why"]) for s in receipt.lineage(str(self.runs), "B", 7)["segments"]],
+                         [("claude", "inherited"), ("codex", None)])
+
+    def test_prior_pass_exempts_each_family_of_a_switched_run(self):
+        # A(Codex→Claude 전환) 뒤 C가 같은 PR·head에서 Codex 리뷰를 통과했다면 C까지의 Claude 구간만 면제되고,
+        # Codex 구간은 통과 리뷰 계열(Codex)과 같으므로 남는다.
+        switch = [{"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}]
+        self.save("A", "2026-12-25T09:00:00+00:00", self.prior("claude", fallback=switch))
+        reviewer = POLICY["families"]["codex"]["models"]["heavy"]
+        review = {"family": "codex", "model": reviewer, "session_id": "rev-old", "head_sha": self.G,
+                  "unresolved_valid_findings": 0, "verified_from_transcript": True, "rounds": 1,
+                  "round_heads": [self.G]}
+        self.save("C", "2026-12-25T10:00:00+00:00", self.prior("claude", status="completed", review=review))
+        chain = receipt.lineage(str(self.runs), "B", 7)
+        self.assertEqual(chain["passed_by"], "C")
+        self.assertEqual({(s["run"], s["family"]): s["why"] for s in chain["segments"]},
+                         {("A", "claude"): "passed_in C", ("A", "codex"): None, ("C", "claude"): "passed_in C"})
+        self.assertEqual(chain["authors"], ["codex"])
+
     def test_inherited_other_family_head_is_reviewed_by_cross_reviewer(self):
         # 새 배정에서 다른 계열(Codex) head를 이어받으면 주 리뷰어는 cross_reviewer(Claude Opus)다(D85 주의가 풀림).
         before_roster = resolve.resolve(POLICY, "coo", "M", "auto", DAY - datetime.timedelta(hours=1), [], 0, None, "claude")
@@ -1455,3 +1493,7 @@ class LineageTest(unittest.TestCase):
             code = receipt.main(["lineage", "--run-dir", str(self.runs / "nothing")])
         self.assertEqual(code, 2)
         self.assertIn("error", json.loads(out.getvalue()))
+
+
+if __name__ == "__main__":
+    unittest.main()
