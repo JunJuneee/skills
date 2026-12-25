@@ -91,7 +91,7 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
   3. 그 실행의 `completed_at` 뒤, 이번 실행 발송 전에 병합기(factory-merger)가 이 이슈에 충돌 되돌림 댓글('기준 브랜치(…)와 충돌해 병합하지 못했습니다 … (factory-merger, 누적 실패 N회)')을 남겼다. 오너·운영자가 붙인 `agent-resume`이나 기준 브랜치 실패 복구로 돌아온 재개는 해당하지 않는다.
 
   새로 셀 때는 위 오너 재개 예외와 같다. 상향 상태도 새로 시작하고, 고칠 때는 이번 배정의 `roles.implement`로 하며 앞 실행의 상향을 다시 적지 않는다. 이번 실행 안에서 2회째 지적을 코드로 고치게 되면 그때 상향한다([리뷰 반복 상한](review-loop.md#반복-상한과-넘기기)). `limits.review_rounds`에 닿았는데 유효한 지적이 남으면 지금처럼 `blocked_kind: "review_limit"`으로 차단하고 자동으로 다시 돌리지 않는다. 같은 이슈의 '완료 → 충돌 → 재실행' 반복은 병합기가 충돌을 그 이슈의 실패로 세어 3회째에 멈추고 needs-confirm을 붙여 끊는다. 이번 실행이 head를 바꾸지 않았으면(통합할 것이 없음) 이 예외가 아니라 아래 '같은 head의 회차 이어 적기'를 따른다. 새로 세었다는 것과 근거(앞 run_id와 그 완료, 병합기 댓글)를 PR의 첫 리뷰 회차 글과 이번 영수증의 차단 사유 또는 검증 근거에 적는다. 이번 실행이 차단·취소로 끝나면 영수증에 새로 센 `rounds`·`round_heads`를 남긴다(리뷰 전이면 `rounds: 0`, `round_heads: []`). 그 뒤의 재개는 이 값을 이어 센다. PR에 게시된 앞 실행의 회차로 채우지 않는다 (JAY-740, D78, 2026-12-16).
-- 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 다시 적는 escalation의 `at`은 **이번 실행이 상향 모델에 처음 위임한 배정의 `inputs.now`**다. 앞 실행의 `at`을 복사하지 않는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 코드를 바꾸지 않고(수정·main 병합도 없음) 앞 실행의 최종 head를 그대로 이어받아 검증·리뷰만 했다면, 오너 재개를 포함해 `fallback` 첫 줄에 `{"role": "implement", "from": "<이번 roles.implement 계열>", "to": "<이어받은 계열>", "reason": "inherited", "from_run": "<앞 run_id>"}`를 적는다. 뒤에 implement 줄을 적지 않고 `at`·`policy_digest`도 적지 않는다. 같은 이슈의 먼저 발송된 실행이어야 하며, 원장이 앞 manifest의 배정 경로와 `receipt.final.json`을 재생해 구현 모델·상향 상태와 동일한 40자리 `head_sha`를 대조한다. 앞 영수증에 head가 없으면 인계할 수 없다. 앞 실행은 같은 project이며 lane이 이번과 같거나 높아야 한다. 앞 run 폴더·manifest·final 영수증·배정 파일은 symlink가 아니어야 하고 manifest와 final의 run_id가 from_run과 같아야 한다. final이 없으면 인계할 수 없다. 이어받은 구현이 상향이면 인계 체인 각 앞 영수증과 이번 영수증의 review.rounds 최댓값이 2 이상이어야 한다(없으면 0). 이어받은 구현 계열이 이번 리뷰어와 같은 계열이고 배정이 same_family를 허용하지 않으면 inherited로 완료할 수 없다. 이번 배정 구현 모델로 다시 구현하거나 blocked로 끝낸다. 이번 실행이 코드를 바꿨으면 inherited를 쓰지 않고 실제 구현 모델을 기록한다.
+- 배정(roster)과 `fallback`은 실행마다 새로 계산된다. 이어 세는 재개에서 앞 실행이 구현을 올렸고 이번 실행도 그 상향 구현으로 고치면, 이번 영수증의 `fallback`에 `reason: "escalation"`을 다시 적는다. 다시 적는 escalation의 `at`은 **이번 실행이 상향 모델에 처음 위임한 배정의 `inputs.now`**다. 앞 실행의 `at`을 복사하지 않는다. 사용량 전환은 이번 실행에서 실제로 일어난 것만 적는다. 코드를 바꾸지 않고(수정·main 병합도 없음) 앞 실행의 최종 head를 그대로 이어받아 검증·리뷰만 했다면, 오너 재개를 포함해 `fallback` 첫 줄에 `{"role": "implement", "from": "<이번 roles.implement 계열>", "to": "<이어받은 계열>", "reason": "inherited", "from_run": "<앞 run_id>"}`를 적는다. 뒤에 implement 줄을 적지 않고 `at`·`policy_digest`도 적지 않는다. 같은 이슈의 먼저 발송된 실행이어야 하며, 원장이 앞 manifest의 배정 경로와 `receipt.final.json`을 재생해 구현 모델·상향 상태와 동일한 40자리 `head_sha`를 대조한다. 앞 영수증에 head가 없으면 인계할 수 없다. 앞 실행은 같은 project이며 lane이 이번과 같거나 높아야 한다. 앞 run 폴더·manifest·final 영수증·배정 파일은 symlink가 아니어야 하고 manifest와 final의 run_id가 from_run과 같아야 한다. final이 없으면 인계할 수 없다. 이어받은 구현이 상향이면 인계 체인 각 앞 영수증과 이번 영수증의 review.rounds 최댓값이 2 이상이어야 한다(없으면 0). 옛 배정(`roles.cross_reviewer` 키가 없음)에서는 이어받은 구현 계열이 이번 리뷰어와 같은 계열이고 배정이 same_family를 허용하지 않으면 inherited로 완료할 수 없다. 이번 배정 구현 모델로 다시 구현하거나 blocked로 끝낸다. 새 배정에서는 다른 계열 head를 이어받으면 `roles.cross_reviewer`가 주 리뷰어다(아래 '작성 계보와 교차 리뷰'). 이번 실행이 코드를 바꿨으면 inherited를 쓰지 않고 실제 구현 모델을 기록한다.
 - `from_run`은 그 head를 직접 구현한 실행이거나, 그 head를 `inherited`로 이어받았다고 기록한 실행이다. 코드를 바꾸지 않고 끝난 재개 실행의 차단·취소 영수증에 `inherited` 기록이 없으면 그 실행은 인계 출처가 될 수 없다. 그 앞에서 head를 구현한 실행을 `from_run`으로 적는다. 앞 영수증에 `implement`가 없으면(D61 전 계약의 차단·취소 영수증) 원장은 앞 `fallback` 재생 결과(전환 기록이 없으면 앞 배정 구현 모델)를 앞 구현으로 본다. 단 앞 실행이 재개 실행(manifest `job.resume_pr`)이면 앞 영수증이 `inherited`로 시작할 때만 인정한다. 그 밖에는 '앞 영수증에 implement 없음'으로 거부한다. 완료 영수증에 `implement`가 없으면 인계할 수 없다 (JAY-727, D61, 2026-12-06).
 - 이어 세는 재개에서 앞 실행이 이미 지금 head에 대한 독립 최종 리뷰(실제 SHA를 적어 PR에 게시, 리뷰 모델을 transcript로 확인, 미해결 유효 지적 0건)를 남겼고 이번 실행이 head를 바꾸지 않았다면 그 회차를 이어 적는다. 그 리뷰가 지금 head의 최종 리뷰다. 같은 head를 다시 리뷰해 회차를 늘리지 않는다. 늘리면 `limits.review_rounds`를 넘을 수 있다. 이번 영수증의 `review`에는 그 회차를 게시한 리뷰의 url·계열·모델·session_id를 적는다. 그 리뷰 모델이 이번 배정 `roles.reviewer`와 같아야 한다. 다르면 이번 배정 리뷰어로 한 번 더 리뷰하되, 그 회차가 상한을 넘으면 리뷰 상한 차단으로 끝낸다.
 
@@ -113,7 +113,8 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 | 대조 | 통과 조건 |
 | --- | --- |
 | 구현 모델 | 전환 기록을 따라간 끝의 모델과 정확히 같음. 기록이 없으면 배정된 모델. 올린 모델은 `escalation` 기록이 있고 리뷰가 2회 이상이거나 `inherited`로 앞 실행의 상향을 대조했을 때 인정 |
-| 리뷰 모델 | 배정된 리뷰어와 같음 |
+| 리뷰 모델 | 배정된 리뷰어와 같음. 새 배정은 실제 구현 계열의 코드를 볼 리뷰어(구현 계열이 배정 구현이면 `reviewer`, 그 짝 계열이면 `cross_reviewer`) |
+| 작성 계보(새 배정만) | 작성 계열마다 그 계열과 다른 계열의 통과 리뷰가 최종 head에 있음. 이번 구현 계열은 `review`, 그 밖의 계열은 `cross_reviews`의 `author` 항목 하나 |
 | 전환 | `fallback`을 순서대로 다시 계산한다. 각 기록의 `from`이 그 시점에 실제로 돌던 계열이고 `to`가 다시 계산한 배정이어야 한다. 사용량 전환 횟수는 상한에 포함된다. 올린 뒤의 구현 전환은 다시 계산한 상향 대상으로만 갈 수 있고, 갈 곳이 없으면 완료가 아니라 대기다 |
 | 전환(인계) | `inherited`는 첫 implement 줄로만 기록하며 앞 실행의 동일 head·구현 모델·상향 상태를 대조한다. 리뷰 배정은 이번 실행을 따른다 |
 | 같은 계열 리뷰 | 배정이 `same_family`를 허용했고 영수증에도 `same_family: true`가 있음 |
@@ -124,6 +125,28 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 | 줄 | 명세의 줄과 같거나 높음 |
 
 종료 코드는 0 통과, 2 불일치다. 형식이 틀리거나 읽을 수 없는 입력도 2다. PR 상태·head·Linear 상태는 이 스크립트가 보지 않고 실행기가 확인한다. `roster` 키가 아예 없는 명세(이 규칙 전에 발송된 실행)와 완료가 아닌 영수증은 대조하지 않고 통과시킨다. 명세에 `policy`가 없으면 현재 정책이 발송 때와 같을 때만 대조한다.
+
+### 작성 계보와 교차 리뷰 (D88b, 새 배정만)
+
+최종 head에서, PR에 코드를 쓴 계열 각각마다 그 계열과 다른 계열의 통과 리뷰가 있어야 한다. 이번 실행은 언제나 최종 head에서 새 리뷰를 한 번 이상 하며 리뷰를 생략하지 않는다. 이 규칙은 새 resolve.py가 만든 배정(`roles.cross_reviewer` 키와 `inputs.review_family` 키가 있음)에만 걸린다. 옛 배정은 위 표 그대로 대조한다.
+
+- **작성 계열.** 원장이 runs 폴더(이번 run 폴더의 부모)에서 같은 `job.issue_id`이고 `job.created_at`이 이번 실행보다 이른 실행의 `receipt.final.json`을 직접 읽는다. `implement.family`가 있고 `fallback` 첫 줄이 `inherited`가 아니며 40자리 `head_sha` 또는 정수 `pr_number`가 있는 실행을 작성 구간으로 센다. 두 영수증의 `pr_number`가 모두 정수이고 다르면 세지 않는다. 여기에 이번 실행의 구현 계열, `fallback`의 implement 줄 `from`(inherited 제외), 영수증 `lineage.authors`를 더한다. 조율자는 원장이 못 보는 계열(영수증 없이 남은 커밋 등)을 `lineage.authors`로 **더하기만** 한다. 빼지 못한다.
+- **앞 통과 면제.** 같은 PR의 앞 영수증 가운데 그 head에서 리뷰를 통과한 가장 늦은 것(`review`의 family·model·session_id가 문자열, 미해결 0, 회차 1 이상, transcript 확인 또는 별칭 규칙, 40자리 head, completed이거나 `round_heads` 마지막이 그 head)까지의 구간은, 작성 계열이 그 통과 리뷰 계열(completed면 같은 head의 `cross_reviews` 계열 포함) 가운데 하나와 다르면 면제한다.
+- **확인.** 최종 리뷰 전에 `python3 scripts/receipt.py lineage --run-dir <이번 run 폴더> --pr <N>`을 돌린다. 출력의 `authors`가 작성 계열, `required`가 계열별 리뷰어(`null`이면 볼 리뷰어 없음)다. `segments`에 구간마다 센 이유나 빠진 이유(`why`: no_final, no_implement, inherited, no_head_or_pr, other_pr, passed_in <run>)가 있다.
+- **리뷰어.** 이번 구현 계열의 코드는 `review`(주 리뷰)가 본다. 다른 작성 계열 a의 코드는 `roles.cross_reviewer`(a와 다른 계열 = 이번 구현 계열의 새 세션)가 같은 최종 head에서 PR 전체를 본다. 다른 계열 head를 inherited로 이어받았으면 그 계열이 실제 구현 계열이므로 `cross_reviewer`가 주 리뷰어다.
+- **영수증.** 교차 리뷰는 작성 계열마다 한 항목이다.
+
+```json
+{"lineage": {"authors": ["codex"]},
+ "cross_reviews": [{"author": "codex", "url": "https://github.com/o/r/pull/1#issuecomment-2",
+                    "family": "claude", "model": "claude-opus-5-5", "session_id": "...",
+                    "head_sha": "<영수증 head_sha와 같은 40자리>", "unresolved_valid_findings": 0,
+                    "verified_from_transcript": true}]}
+```
+
+  `session_id`는 implement·review 세션과 달라야 한다. 필요 없는 항목은 무시한다.
+- **계열 충돌로 멈춤.** 필요한 리뷰어가 없으면(`lineage`의 `required`가 `null`, 또는 옛 배정 실행이 다른 계열이 쓴 코드가 섞인 PR을 만남) 리뷰 전에 `status: "blocked"`, `blocked_kind: "review_family_conflict"`로 끝낸다. 이번 실행의 리뷰 회차는 0이고 `review.rounds`는 앞에서 이어받은 값 그대로 적는다. 이 종류로만 끝난 실행 뒤에는 병합기 `owner-resume --reapply-after`가 같은 오너 지시를 다시 적용할 수 있다(오너가 준 회차는 쓰지 않은 것으로 본다).
+- **이슈별 리뷰 계열.** Linear 라벨 `review-claude`·`review-codex`(정책 `intake.review_family_labels`)를 사전 점검이 읽어 resolve `inputs.review_family`에 넣는다. 지정 계열 R이면 구현 첫 후보가 R이 아닌 계열이다(태우기·프로젝트 primary보다 앞선다). 라벨이 둘이면 실행하지 않는다. 병합기 `owner-resume`·`cap-triage`(①)의 `--review-family claude|codex`가 라벨을 단다.
 
 ## 실행 중 지킬 것
 

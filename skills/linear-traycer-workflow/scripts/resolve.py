@@ -32,6 +32,9 @@ LOCAL_OVERRIDE = os.path.expanduser("~/.traycer/workflow-policy.json")
 KST = datetime.timezone(datetime.timedelta(hours=9))
 # 검토 역할로 쓸 때의 등급. 적혀 있지 않은 계열은 호출하는 쪽의 기본값을 쓴다.
 CHECK_TIER = {"deepseek": "heavy", "qwen": "std"}
+# 주간 계열 짝. 이슈 지정 리뷰 계열과 교차 리뷰어(cross_reviewer)는 이 두 계열 안에서만 고른다.
+DAY_PAIR = {"claude": "codex", "codex": "claude"}
+CROSS_NOTE = "다른 계열이 쓴 코드가 PR에 있으면 cross_reviewer가 최종 head에서 PR 전체를 리뷰한다(receipt.py lineage로 확인)"
 
 
 def merge(base, over):
@@ -180,7 +183,9 @@ def role(policy, family, tier, effort=None):
     return out
 
 
-def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=None):
+def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=None, review_family=None):
+    if review_family is not None and review_family not in DAY_PAIR:
+        raise ValueError("review_family는 claude|codex 중 하나: %s" % review_family)
     exhausted = set(exhausted)
     burning = burn_active(burn, now)
     proj = policy["projects"].get(project, policy["default_project"])
@@ -191,6 +196,9 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
     # 태울 계열이 켜져 있으면 그 계열이 구현의 첫 후보다(야간 중국 모델 구현보다 앞선다).
     cn_impl = cn_any and lane_cfg["cn_implement"] and not burning
     primary = burn["family"] if burning else proj["primary"]
+    # 이슈가 리뷰 계열을 정했으면(라벨 review-claude·review-codex) 그 반대 계열이 구현 첫 후보다. 태우기보다 앞선다.
+    if review_family:
+        primary = DAY_PAIR[review_family]
     other = "claude" if primary == "codex" else "codex"
 
     out = {
@@ -202,7 +210,7 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
         "policy_version": policy["version"],
         "policy_digest": policy_digest(policy),
         "inputs": {"now": now.isoformat(), "exhausted": sorted(exhausted), "switches": switches, "burn": burn},
-        "roles": {},
+        "roles": {"cross_reviewer": None},
         "wait": [],
         "notes": [],
         "limits": {
@@ -213,6 +221,9 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
             "stop_at": proj["stop_at"],
         },
     }
+    out["inputs"]["review_family"] = review_family  # 이 키가 있으면 작성 계보 대조(D88b)를 거는 새 배정이다
+    if review_family:
+        out["notes"].append("이슈 지정 리뷰 계열: %s → 구현 첫 후보 %s" % (review_family, primary))
     if switches > policy["fallback"]["max_switches_per_issue"]:
         out["wait"].append("implement")
         out["notes"].append("이슈당 전환 횟수 상한을 넘어 대기한다")
@@ -295,8 +306,25 @@ def resolve(policy, project, lane, switch, now, exhausted=(), switches=0, burn=N
             out["roles"]["reviewer"] = fallback
         else:
             out["wait"].append("review")
+    # 교차 리뷰: 이번 구현이 아닌 다른 주간 계열이 쓴 코드가 PR에 있을 때 그 코드를 볼 리뷰어(D88b).
+    cross = cross_reviewer(policy, impl, chain_r, exhausted)
+    out["roles"]["cross_reviewer"] = cross
+    if cross:
+        out["notes"].append(CROSS_NOTE)
     out["escalation"] = escalation(policy, impl, tier, [primary, other], out["roles"].get("reviewer"), exhausted)
     return out
+
+
+def cross_reviewer(policy, impl, chain_r, exhausted):
+    """다른 주간 계열(claude↔codex)이 쓴 코드를 볼 리뷰어. 그 계열과 다르고 소진되지 않은 첫 계열이다.
+
+    주간 계열만 고르므로(중국 모델 제외) 결과는 구현 계열이다. 구현이 주간 계열이 아니면 None이다.
+    """
+    author = DAY_PAIR.get(impl)
+    if author is None:
+        return None
+    pick = next(((f, t) for f, t in chain_r if f in DAY_PAIR and f != author and f not in exhausted), None)
+    return role(policy, pick[0], pick[1]) if pick else None
 
 
 def escalation(policy, impl, tier, day_chain, reviewer, exhausted):
@@ -328,6 +356,7 @@ def main(argv=None):
     p.add_argument("--now", help="ISO 시각. 생략하면 현재 시각")
     p.add_argument("--night-roster", choices=["auto", "on", "off"], help="스위치 파일 대신 쓸 값")
     p.add_argument("--burn", help="스위치 파일 대신 쓸 태우기 설정: claude|codex|off[:heavy]")
+    p.add_argument("--review-family", choices=["claude", "codex"], help="이슈가 정한 리뷰 계열(라벨 review-claude·review-codex)")
     p.add_argument("--policy")
     args = p.parse_args(argv)
 
@@ -349,7 +378,7 @@ def main(argv=None):
             burn = read_burn(policy)
     except ValueError as exc:
         p.error(str(exc))
-    result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn)
+    result = resolve(policy, args.project, lane, switch, now, exhausted, args.switches, burn, args.review_family)
     if args.policy is None and save_snapshot(policy) is None:
         result["notes"].append("정책 스냅숏을 남기지 못함: " + snapshot_dir())
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
