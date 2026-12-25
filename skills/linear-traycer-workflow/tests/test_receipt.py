@@ -18,7 +18,7 @@ DAY = datetime.datetime(2026, 11, 22, 14, 0, tzinfo=resolve.KST)
 NIGHT = datetime.datetime(2026, 11, 22, 23, 30, tzinfo=resolve.KST)
 
 
-def roster(lane="M", switch="auto", now=DAY, exhausted=(), project="seoulseeing"):
+def roster(lane="M", switch="auto", now=DAY, exhausted=(), project="skills"):
     return resolve.resolve(POLICY, project, lane, switch, now, exhausted, 0)
 
 
@@ -102,7 +102,7 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(r, done(after, fallback=[{"from": []}]))[0])
 
     def test_fallback_cannot_pass_the_switch_cap(self):
-        used = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, [], 2)  # 이미 두 번 전환함
+        used = resolve.resolve(POLICY, "skills", "M", "auto", DAY, [], 2)  # 이미 두 번 전환함
         after = roster(exhausted=["codex"])
         for role in ("implement", "reviewer"):
             entry = {"role": role, "from": "codex", "to": "claude", "reason": "usage"}
@@ -192,8 +192,8 @@ class ReceiptTest(unittest.TestCase):
         self.assertFalse(self.check(on, done(roster(switch="on", now=morning),
                                              fallback=[nwe("implement", "qwen", "codex")]))[0])
         # 전환 상한까지 쓴 실행도 야간 종료 전환은 할 수 있다.
-        capped = resolve.resolve(POLICY, "seoulseeing", "M", "auto", NIGHT, [], 2)
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", morning, [], 2)
+        capped = resolve.resolve(POLICY, "skills", "M", "auto", NIGHT, [], 2)
+        after = resolve.resolve(POLICY, "skills", "M", "auto", morning, [], 2)
         self.assertTrue(self.check(capped, done(after, fallback=[nwe("implement", "qwen", "codex")]))[0])
         # 이미 올린 구현이 주간 배정에서 같은 계열 리뷰어를 만나면 유지할 수 없다.
         night = roster(now=NIGHT, exhausted=["qwen", "codex"])  # 구현 Claude Sonnet, 리뷰 DeepSeek
@@ -240,35 +240,35 @@ class ReceiptTest(unittest.TestCase):
 
     def test_burn_is_replayed_from_roster_inputs(self):
         burn = resolve.parse_burn("claude")
-        r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, [], 0, burn)
+        r = resolve.resolve(POLICY, "skills", "M", "auto", DAY, [], 0, burn)
         self.assertEqual(self.check(r, done(r))[:2], (True, []))
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", DAY, ["claude"], 1, burn)
+        after = resolve.resolve(POLICY, "skills", "M", "auto", DAY, ["claude"], 1, burn)
         entry = {"role": "implement", "from": "claude", "to": "codex", "reason": "usage"}
         self.assertEqual(self.check(r, done(after, fallback=[entry]))[:2], (True, []))
 
     def test_burn_expiry_is_replayed_at_record_time(self):
         start = NIGHT  # 11/22 23:30
         burn = resolve.parse_burn("claude", None, (start + datetime.timedelta(minutes=30)).isoformat())
-        r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, burn)
+        r = resolve.resolve(POLICY, "skills", "M", "auto", start, [], 0, burn)
         self.assertEqual(r["roles"]["implement"]["family"], "claude")
         later = start + datetime.timedelta(hours=1)  # 기한이 지난 야간
         # 소진 기록에 at을 넣으면 그 시각으로 다시 계산한다.
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, ["claude"], 1, burn)
+        after = resolve.resolve(POLICY, "skills", "M", "auto", later, ["claude"], 1, burn)
         usage = {"role": "implement", "from": "claude", "to": "qwen", "reason": "usage", "at": later.isoformat()}
         self.assertEqual(after["roles"]["implement"]["family"], "qwen")
         self.assertEqual(self.check(r, done(after, fallback=[usage]))[:2], (True, []))
         # 기한 뒤 리뷰어만 소진되면, 그때 돌던 리뷰어(from)는 시작 배정 그대로 본다.
         codex = resolve.parse_burn("codex", None, (start + datetime.timedelta(minutes=30)).isoformat())
-        r2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, codex)  # Codex 구현, Qwen 리뷰
-        after2 = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, ["qwen"], 0, codex)
+        r2 = resolve.resolve(POLICY, "skills", "M", "auto", start, [], 0, codex)  # Codex 구현, Qwen 리뷰
+        after2 = resolve.resolve(POLICY, "skills", "M", "auto", later, ["qwen"], 0, codex)
         self.assertEqual((after2["roles"]["implement"]["family"], after2["roles"]["reviewer"]["family"]), ("codex", "deepseek"))
         rev = {"role": "reviewer", "from": "qwen", "to": "deepseek", "reason": "usage", "at": later.isoformat()}
         self.assertEqual(self.check(r2, done(after2, fallback=[rev]))[:2], (True, []))
         # 기록 시각의 상향 뒤 최종 리뷰는 그 시각의 리뷰어(주간 Claude)여야 하고, 옛 야간 리뷰어(Qwen)는 안 된다.
         long_burn = resolve.parse_burn("codex", None, (start + datetime.timedelta(hours=10)).isoformat())
-        night_r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", start, [], 0, long_burn)
+        night_r = resolve.resolve(POLICY, "skills", "M", "auto", start, [], 0, long_burn)
         morning = start + datetime.timedelta(hours=11)
-        day_r = resolve.resolve(POLICY, "seoulseeing", "M", "auto", morning, [], 0, long_burn)
+        day_r = resolve.resolve(POLICY, "skills", "M", "auto", morning, [], 0, long_burn)
         up = day_r["escalation"]
         esc = [{"role": "implement", "from": "codex", "to": "codex", "reason": "escalation", "at": morning.isoformat()}]
         good = done(day_r, implement={"family": up["family"], "model": up["model"]}, review={"rounds": 2}, fallback=esc)
@@ -278,7 +278,7 @@ class ReceiptTest(unittest.TestCase):
                      review={"rounds": 2, "family": old_rev["family"], "model": old_rev["model"]})
         self.assertFalse(self.check(night_r, stale)[0])
         # 기한이 지나 배정이 바뀐 것은 burn_end로 남긴다. 기한 전 시각이면 받지 않는다.
-        plain = resolve.resolve(POLICY, "seoulseeing", "M", "auto", later, [], 0, burn)
+        plain = resolve.resolve(POLICY, "skills", "M", "auto", later, [], 0, burn)
         end = {"role": "implement", "from": "claude", "to": "qwen", "reason": "burn_end", "at": later.isoformat()}
         self.assertEqual(self.check(r, done(plain, fallback=[end]))[:2], (True, []))
         early = dict(end, at=(start + datetime.timedelta(minutes=10)).isoformat())
@@ -627,8 +627,8 @@ class InheritedReceiptTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.runs = Path(self.tmp.name) / "runs"
         self.runs.mkdir()
-        self.old = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY, [], 0, resolve.parse_burn("off"))
-        self.new = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=1), [], 0, resolve.parse_burn("off"))
+        self.old = resolve.resolve(POLICY, "skills", "M", "off", DAY, [], 0, resolve.parse_burn("off"))
+        self.new = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=1), [], 0, resolve.parse_burn("off"))
         self.up = self.old["escalation"]
         self.before = done(self.old, run_id="A", issue_id="JAY-1", head_sha=self.H,
                            implement={k: self.up[k] for k in ("family", "model")},
@@ -756,7 +756,7 @@ class InheritedReceiptTest(unittest.TestCase):
         middle = {"run_id": "B", "issue_id": "JAY-1", "status": "blocked", "head_sha": self.H,
                   "fallback": [{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "A"}]}
         self.save("B", self.new, middle, resume_pr="https://github.com/o/r/pull/1")
-        later = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
+        later = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
         third = done(later, run_id="C", issue_id="JAY-1", head_sha=self.H, implement=dict(base, session_id="impl-1"),
                      review={"rounds": 1, "round_heads": [self.H]},
                      fallback=[{"role": "implement", "from": "codex", "to": "codex", "reason": "inherited", "from_run": "B"}])
@@ -778,7 +778,7 @@ class InheritedReceiptTest(unittest.TestCase):
         third = copy.deepcopy(self.rc)
         third.update(run_id="C")
         third["fallback"][0]["from_run"] = "B"
-        r = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
+        r = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=2), [], 0, resolve.parse_burn("off"))
         self.assertTrue(self.check(third, r)[0])
         cycle = dict(self.before, fallback=[dict(self.rc["fallback"][0], from_run="B")])
         self.save("A", self.old, cycle)
@@ -788,7 +788,7 @@ class InheritedReceiptTest(unittest.TestCase):
         previous = "A"
         for index in range(1, 10):
             name = "hop%d" % index
-            r = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=index), [], 0, resolve.parse_burn("off"))
+            r = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=index), [], 0, resolve.parse_burn("off"))
             rc = copy.deepcopy(self.rc)
             rc.update(run_id=name)
             rc["fallback"][0]["from_run"] = previous
@@ -798,12 +798,12 @@ class InheritedReceiptTest(unittest.TestCase):
 
     def test_non_escalated_r3_and_reviewer_recalculation(self):
         # 같은 L 줄 구현의 리뷰 배정만 재계산한다.
-        earlier = resolve.resolve(POLICY, "seoulseeing", "L", "off", DAY, [], 0)
+        earlier = resolve.resolve(POLICY, "skills", "L", "off", DAY, [], 0)
         before = done(earlier, run_id="A", issue_id="JAY-1", head_sha=self.H)
         self.save("A", earlier, before)
-        night = resolve.resolve(POLICY, "seoulseeing", "L", "auto", NIGHT, [], 0)
+        night = resolve.resolve(POLICY, "skills", "L", "auto", NIGHT, [], 0)
         morning = NIGHT + datetime.timedelta(hours=11)
-        after = resolve.resolve(POLICY, "seoulseeing", "L", "auto", morning, [], 0)
+        after = resolve.resolve(POLICY, "skills", "L", "auto", morning, [], 0)
         rc = done(after, run_id="B", issue_id="JAY-1", head_sha=self.H,
                   fallback=[self.rc["fallback"][0], {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": morning.isoformat()}])
         rc["fallback"][0] = dict(rc["fallback"][0])
@@ -813,7 +813,7 @@ class InheritedReceiptTest(unittest.TestCase):
         self.save("A", earlier, before)
         self.assertTrue(self.check(rc, night)[0])
         new_policy = copy.deepcopy(POLICY)
-        new_policy["projects"]["seoulseeing"]["cn_allowed"] = False
+        new_policy["projects"]["skills"]["cn_allowed"] = False
         rc["fallback"][1].update(reason="policy_change", at=NIGHT.isoformat(),
                                   policy_digest=resolve.policy_digest(new_policy))
         self.assertTrue(receipt.validate({"roster": night, "policy": POLICY}, rc, new_policy, runs_dir=self.runs)[0])
@@ -826,9 +826,9 @@ class InheritedReceiptTest(unittest.TestCase):
 
     def test_escalated_inheritance_survives_reviewer_timed_change(self):
         burn = resolve.parse_burn("codex", "heavy")
-        night = resolve.resolve(POLICY, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+        night = resolve.resolve(POLICY, "skills", "M", "auto", NIGHT, [], 0, burn)
         morning = NIGHT + datetime.timedelta(hours=11)
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "auto", morning, [], 0, burn)
+        after = resolve.resolve(POLICY, "skills", "M", "auto", morning, [], 0, burn)
         rc = done(after, run_id="B", issue_id="JAY-1", head_sha=self.H,
                   implement=self.rc["implement"],
                   fallback=[self.rc["fallback"][0], {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": morning.isoformat()}])
@@ -846,7 +846,7 @@ class InheritedReceiptTest(unittest.TestCase):
         self.save("B", self.new, middle)
         rc.update(run_id="C")
         rc["fallback"][0]["from_run"] = "B"
-        later = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0)
+        later = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=2), [], 0)
         self.assertTrue(self.check(rc, later)[0])  # 중간 실행의 2회도 근거다
         self.save("B", self.new, dict(middle, review={"rounds": 1}))
         self.rejected("리뷰 횟수가 모두 2회 미만", rc, later)
@@ -857,14 +857,14 @@ class InheritedReceiptTest(unittest.TestCase):
         different = resolve.resolve(POLICY, "homeshopick", "M", "off", DAY, [], 0)
         self.save("A", different, self.before)
         self.rejected("project가 다름")
-        low = resolve.resolve(POLICY, "seoulseeing", "S", "off", DAY, [], 0)
+        low = resolve.resolve(POLICY, "skills", "S", "off", DAY, [], 0)
         self.save("A", low, self.before)
         self.rejected("이번 lane이 높아")
         self.save("B", self.new, self.rc)
         third = copy.deepcopy(self.rc)
         third.update(run_id="C")
         third["fallback"][0]["from_run"] = "B"
-        later = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=2), [], 0)
+        later = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=2), [], 0)
         self.rejected("이번 lane이 높아", third, later)
 
     def test_symlinks_are_permanently_unverifiable(self):
@@ -933,9 +933,9 @@ class InheritedReceiptTest(unittest.TestCase):
         self.assertTrue(self.check(rc)[0])
 
     def test_same_family_rejection_and_inherited_reviewer_usage(self):
-        switched = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY, ["codex"], 1)
+        switched = resolve.resolve(POLICY, "skills", "M", "off", DAY, ["codex"], 1)
         usage = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=1), ["claude"], 0)
+        after = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=1), ["claude"], 0)
         actual = switched["roles"]["implement"]
         before = done(switched, run_id="A", issue_id="JAY-1", head_sha=self.H,
                       implement={k: actual[k] for k in ("family", "model")},
@@ -950,8 +950,8 @@ class InheritedReceiptTest(unittest.TestCase):
 
     def test_escalated_inherited_reviewer_usage(self):
         burn = resolve.parse_burn("claude")
-        current = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=1), [], 0, burn)
-        after = resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY + datetime.timedelta(hours=1), ["codex"], 0, burn)
+        current = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=1), [], 0, burn)
+        after = resolve.resolve(POLICY, "skills", "M", "off", DAY + datetime.timedelta(hours=1), ["codex"], 0, burn)
         self.assertEqual(current["roles"]["reviewer"]["family"], "codex")
         rc = done(after, run_id="B", issue_id="JAY-1", head_sha=self.H,
                   implement=self.rc["implement"],
@@ -1003,7 +1003,7 @@ class FromLinearTest(unittest.TestCase):
     def test_project_settings_apply(self):
         self.assertEqual(self.reasons(), ("M", []))
         # 같은 이슈도 그 설정이 없는 프로젝트에서는 상태와 완료 기준에 걸린다.
-        self.assertEqual(len(self.reasons(project="seoulseeing")[1]), 2)
+        self.assertEqual(len(self.reasons(project="skills")[1]), 2)
 
     def test_relations_children_and_pr(self):
         blocked = {"nodes": [{"type": "blocks", "issue": {"identifier": "CORE-0", "state": {"type": "started"}}},
@@ -1026,8 +1026,8 @@ class FromLinearTest(unittest.TestCase):
         linked = [{"identifier": "JAY-100", "state_type": "completed"}]
         base = {"identifier": "JAY-1", "title": "t", "description": body, "state": "Todo", "labels": [],
                 "children": 0, "has_open_pr": False, "blocked_by": linked, "repo": "o/r"}
-        self.assertEqual(preflight.check(base, POLICY, "seoulseeing"), ("M", []))
-        self.assertTrue(preflight.check(dict(base, blocked_by=[]), POLICY, "seoulseeing")[1])
+        self.assertEqual(preflight.check(base, POLICY, "skills"), ("M", []))
+        self.assertTrue(preflight.check(dict(base, blocked_by=[]), POLICY, "skills")[1])
 
     def test_numbered_plain_heading_ends_at_the_next_number(self):
         self.assertTrue(self.reasons(description="1. 완료 기준\n\n2. 참고 자료\n- https://example.com/spec\n")[1])
@@ -1047,10 +1047,10 @@ def test_policy_change_replay(tmp_path, monkeypatch):
     import json
     monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
-    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    new["projects"]["skills"]["cn_allowed"] = False
     burn = resolve.parse_burn("codex")
-    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
-    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0, burn)
+    r = resolve.resolve(old, "skills", "M", "auto", NIGHT, [], 0, burn)
+    after = resolve.resolve(new, "skills", "M", "auto", NIGHT, [], 0, burn)
     assert (r["roles"]["reviewer"]["family"], after["roles"]["reviewer"]["family"]) == ("qwen", "claude")
     digest = resolve.save_snapshot(new)
     assert resolve.policy_digest(json.loads((tmp_path / (digest + ".json")).read_text())) == digest
@@ -1074,9 +1074,9 @@ def test_snapshot_cli_and_direct(tmp_path, monkeypatch, capsys):
     import json
     monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(tmp_path))
     monkeypatch.setattr(resolve, "load_policy", lambda *args: POLICY)
-    resolve.resolve(POLICY, "seoulseeing", "M", "off", DAY)
+    resolve.resolve(POLICY, "skills", "M", "off", DAY)
     assert not list(tmp_path.iterdir())
-    args = ["--project", "seoulseeing", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
+    args = ["--project", "skills", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
     assert resolve.main(args) == 0
     capsys.readouterr()
     path = tmp_path / (resolve.policy_digest(POLICY) + ".json")
@@ -1108,9 +1108,9 @@ def test_fixed_resolver_digest_matches():
 
 def test_policy_change_switch_count_and_blocked():
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
-    new["projects"]["seoulseeing"]["cn_allowed"] = False
+    new["projects"]["skills"]["cn_allowed"] = False
     burn = resolve.parse_burn("codex")
-    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 1, burn)
+    r = resolve.resolve(old, "skills", "M", "auto", NIGHT, [], 1, burn)
     change = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
     usage = {"role": "implement", "from": "codex", "to": "claude", "reason": "usage"}
     result, _, _ = receipt.replay(r, [change, usage], old, new)
@@ -1122,9 +1122,9 @@ def test_policy_change_switch_count_and_blocked():
 
 def test_policy_change_same_time_multiple_roles():
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
-    new["projects"]["seoulseeing"]["cn_allowed"] = False
-    r = resolve.resolve(old, "seoulseeing", "M", "auto", NIGHT, [], 0)
-    after = resolve.resolve(new, "seoulseeing", "M", "auto", NIGHT, [], 0)
+    new["projects"]["skills"]["cn_allowed"] = False
+    r = resolve.resolve(old, "skills", "M", "auto", NIGHT, [], 0)
+    after = resolve.resolve(new, "skills", "M", "auto", NIGHT, [], 0)
     common = {"reason": "policy_change", "at": NIGHT.isoformat(), "policy_digest": resolve.policy_digest(new)}
     entries = [dict(common, role="implement", **{"from": "qwen", "to": "codex"}),
                dict(common, role="reviewer", **{"from": "deepseek", "to": "claude"})]
@@ -1133,10 +1133,10 @@ def test_policy_change_same_time_multiple_roles():
 
 def test_same_recalculation_different_reasons():
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
-    new["projects"]["seoulseeing"]["primary"] = "claude"
+    new["projects"]["skills"]["primary"] = "claude"
     morning = NIGHT + datetime.timedelta(hours=11)
-    r = resolve.resolve(old, "seoulseeing", "L", "auto", NIGHT, [], 0)
-    result = resolve.resolve(new, "seoulseeing", "L", "auto", morning, [], 0)
+    r = resolve.resolve(old, "skills", "L", "auto", NIGHT, [], 0)
+    result = resolve.resolve(new, "skills", "L", "auto", morning, [], 0)
     assert (receipt.family_of(r, "implement"), receipt.family_of(r, "critic"), receipt.family_of(r, "reviewer")) == ("codex", "claude", "qwen")
     common = {"at": morning.isoformat(), "policy_digest": resolve.policy_digest(new)}
     changes = [dict(common, role="implement", reason="policy_change", **{"from": "codex", "to": "claude"}),
@@ -1155,8 +1155,8 @@ def test_new_policy_family_and_snapshot_read_error(tmp_path, monkeypatch):
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
     new["families"]["newfamily"] = copy.deepcopy(new["families"]["codex"])
     new["test_roles"]["newfamily"] = copy.deepcopy(new["test_roles"]["codex"])
-    new["projects"]["seoulseeing"]["primary"] = "newfamily"
-    r = resolve.resolve(old, "seoulseeing", "L", "off", DAY, [], 0)
+    new["projects"]["skills"]["primary"] = "newfamily"
+    r = resolve.resolve(old, "skills", "L", "off", DAY, [], 0)
     change = {"role": "implement", "from": "codex", "to": "newfamily", "reason": "policy_change", "at": DAY.isoformat(), "policy_digest": resolve.policy_digest(new)}
     assert receipt.replay(r, [change], old, new)[1]["family"] == "newfamily"
     with patch("builtins.open", side_effect=PermissionError(errno.EACCES, "denied")):
@@ -1169,7 +1169,7 @@ def test_night_end_checks_new_policy_window():
     old, new = copy.deepcopy(POLICY), copy.deepcopy(POLICY)
     new["night"]["window_kst"] = [23, 8]
     at = NIGHT.replace(day=23, hour=8, minute=30)
-    r = resolve.resolve(old, "seoulseeing", "L", "auto", NIGHT, [], 0)
+    r = resolve.resolve(old, "skills", "L", "auto", NIGHT, [], 0)
     entry = {"role": "reviewer", "from": "qwen", "to": "claude", "reason": "night_window_end", "at": at.isoformat(), "policy_digest": resolve.policy_digest(new)}
     result, _, _ = receipt.replay(r, [entry], old, new)
     assert receipt.family_of(result, "reviewer") == "claude"
@@ -1181,7 +1181,7 @@ def test_what_if_snapshot_and_repair(tmp_path, monkeypatch, capsys):
     directory = tmp_path / "snapshots"
     monkeypatch.setenv("TRAYCER_POLICY_SNAPSHOTS", str(directory))
     monkeypatch.setattr(resolve, "load_policy", lambda *args: POLICY)
-    args = ["--project", "seoulseeing", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
+    args = ["--project", "skills", "--lane", "M", "--night-roster", "off", "--burn", "off", "--now", DAY.isoformat()]
     assert resolve.main(args + ["--policy", "what-if.json"]) == 0
     assert not directory.exists()
     capsys.readouterr()

@@ -17,7 +17,7 @@ DAY = datetime.datetime(2026, 11, 22, 14, 0, tzinfo=resolve.KST)
 NIGHT = datetime.datetime(2026, 11, 22, 23, 30, tzinfo=resolve.KST)
 
 
-def run(project="seoulseeing", lane="M", switch="auto", now=DAY, exhausted=(), switches=0, burn=None):
+def run(project="skills", lane="M", switch="auto", now=DAY, exhausted=(), switches=0, burn=None):
     return resolve.resolve(POLICY, project, lane, switch, now, exhausted, switches, burn)
 
 
@@ -47,9 +47,19 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(families(run()), ("codex", ["claude"], "claude"))
         self.assertEqual(families(run(project="core-ser")), ("claude", ["codex"], "codex"))
 
+    def test_personal_products_build_with_claude_and_review_with_codex(self):
+        # D85 (2026-12-25 owner): seoulseeing, homeshopick and coo run like core-ser.
+        for project in ("seoulseeing", "homeshopick", "coo"):
+            for lane in ("S", "M", "L"):
+                roles = run(project=project, lane=lane, switch="off")["roles"]
+                self.assertEqual(roles["coordinator"]["family"], "claude", (project, lane))
+                self.assertEqual(roles["implement"]["family"], "claude", (project, lane))
+                self.assertEqual(roles["reviewer"]["family"], "codex", (project, lane))
+                self.assertTrue(all(c["family"] == "codex" for c in roles["critics"]), (project, lane))
+
     def test_chinese_models_only_inside_night_window(self):
         at = lambda h: datetime.datetime(2026, 11, 22, h, 0, tzinfo=resolve.KST)
-        for project in ("seoulseeing", "core-ser", "coo"):
+        for project in ("skills", "core-ser", "coo"):
             for lane in ("S", "M", "L"):
                 for hour in (9, 12, 18, 22):
                     roles = run(project=project, lane=lane, now=at(hour))["roles"]
@@ -361,7 +371,7 @@ class PreflightTest(unittest.TestCase):
             out = io.StringIO()
             with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), mock.patch("sys.stdout", out), \
                     mock.patch.object(resolve, "LOCAL_OVERRIDE", None):
-                code = preflight.main(["--project", "seoulseeing", "--now", "2026-11-22T14:00",
+                code = preflight.main(["--project", "skills", "--now", "2026-11-22T14:00",
                                        "--night-roster", "off"] + list(args))
             return code, json.loads(out.getvalue())
 
@@ -370,7 +380,7 @@ class PreflightTest(unittest.TestCase):
         code, result = cli(issue(), "--exhausted", "codex,claude")
         self.assertEqual((code, result["ok"]), (3, False))
         with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
-            preflight.main(["--project", "seoulseeing", "--exhausted", "bogus"])
+            preflight.main(["--project", "skills", "--exhausted", "bogus"])
 
 
 if __name__ == "__main__":
@@ -380,7 +390,7 @@ if __name__ == "__main__":
 class BurnTest(unittest.TestCase):
     def test_burn_family_becomes_first_implementer(self):
         burn = resolve.parse_burn("claude")
-        result = run(burn=burn)  # seoulseeing 기본은 Codex
+        result = run(burn=burn)  # skills 기본은 Codex
         self.assertEqual(families(result), ("claude", ["codex"], "codex"))
         self.assertTrue(any("토큰 태우기" in n for n in result["notes"]))
         self.assertEqual(families(run(project="core-ser", burn=resolve.parse_burn("codex")))[0], "codex")
@@ -417,7 +427,7 @@ class BurnTest(unittest.TestCase):
             out = io.StringIO()
             with mock.patch("sys.stdin", io.StringIO(json.dumps(issue()))), mock.patch("sys.stdout", out), \
                     mock.patch.object(resolve, "LOCAL_OVERRIDE", None), mock.patch.dict(os.environ, {"BURN_FAMILY": "claude"}):
-                preflight.main(["--project", "seoulseeing", "--now", "2026-11-22T14:00", "--night-roster", "off",
+                preflight.main(["--project", "skills", "--now", "2026-11-22T14:00", "--night-roster", "off",
                                 "--policy", policy_path])
             roster = json.loads(out.getvalue())["roster"]
             self.assertEqual(roster["roles"]["implement"]["family"], "claude")
