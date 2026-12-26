@@ -19,10 +19,10 @@ DART 재무데이터를 기반으로 CFA Institute 기준의 Equity Research Rep
 
 ### Step 1: 데이터 수집
 
-dart-insight는 본 repo의 `dart-insight/` 디렉토리에 포함됨.
+실행 위치는 `~/chikitaka/dart-insight` (가상환경·DB·API 키가 있는 작업 사본).
 
 ```bash
-cd ~/Desktop/skills/dart-insight && source .venv/bin/activate
+cd ~/chikitaka/dart-insight && source .venv/bin/activate
 python3 -c "
 from src.analyzer import analyze_company
 from src.db import search_companies, get_financials
@@ -40,7 +40,7 @@ print(json.dumps(analysis, ensure_ascii=False, indent=2, default=str))
 ### Step 3: DB 저장
 
 ```bash
-cd ~/Desktop/skills/dart-insight && source .venv/bin/activate
+cd ~/chikitaka/dart-insight && source .venv/bin/activate
 python3 -c "
 from src.db import insert_blog_post
 insert_blog_post(
@@ -258,7 +258,7 @@ ROE = 순이익률 × 자산회전율 × 재무레버리지
 
 ## 의존성
 
-이 스킬은 본 repo의 `dart-insight/` 디렉토리를 필요로 합니다:
+이 스킬은 `~/chikitaka/dart-insight`를 필요로 합니다 (코드 원본은 본 repo의 `dart-insight/`):
 
 - `dart-insight/src/analyzer.py` — 재무 분석 엔진
 - `dart-insight/src/db.py` — DB 작업
@@ -267,7 +267,7 @@ ROE = 순이익률 × 자산회전율 × 재무레버리지
 
 설치:
 ```bash
-cd ~/Desktop/skills/dart-insight
+cd ~/chikitaka/dart-insight
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt

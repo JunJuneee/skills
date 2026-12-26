@@ -18,14 +18,19 @@ trigger: 차트분석, 기술적분석, 주가분석, chart analysis, technical 
 
 ## 데이터 소스 원칙
 
-- **한국 주식**: `FinanceDataReader (FDR)` 우선 — pykrx는 KRX 서버 장애 시 JSONDecodeError 발생
-  ```python
-  import FinanceDataReader as fdr
-  df = fdr.DataReader('티커코드', 'YYYY-MM-DD', 'YYYY-MM-DD')
-  # 컬럼: Open, High, Low, Close, Volume, Change
+- **한국 주식**: **KIS(한국투자증권) API 우선** (실시간 현재가 + 일봉 실데이터). 미리 만든 모듈 사용:
+  ```bash
+  ~/claude-agents/.venv/bin/python -c "
+  import os, sys; sys.path.insert(0, os.path.expanduser('~/claude-agents/kis')); import kis_data as k
+  a = k.analyze('000660','SK하이닉스')   # 현재가·등락·MA20/50/200·RSI·정배열·거래량·52주고점
+  print(a)
+  # 일봉 시계열이 필요하면: df = k.daily_closes('000660')  # DataFrame(close, vol) 날짜오름차순, 16개월
+  "
   ```
-  - **조회 기간**: 현재일 기준 **16개월 전**부터 — MA200(~10개월) 계산 여유 확보
-  - pykrx는 KRX 서버 복구 시 대체 가능하나, FDR이 기본
+  - KIS 일봉은 호출당 100행 제한 → 모듈이 **페이지네이션으로 16개월치(MA200) 자동 확보**
+  - 인증: `~/KIS/config/kis_devlp.yaml`(앱키/시크릿), 토큰 자동 캐시. env_dv="real", 시장 "J"(KRX)
+  - **폴백**: KIS 실패(인증/네트워크 오류) 시에만 `FinanceDataReader(FDR)` 사용 — `fdr.DataReader('티커','YYYY-MM-DD')` 16개월
+  - **조회 기간**: 16개월 (MA200 ~10개월 계산 여유)
   - WebSearch/WebFetch 불필요 (Bash로 직접 계산)
 - **미국 주식**: Yahoo Finance / TradingView (한국 종목은 TradingView 배당 보정 왜곡 주의)
 - **크립토**: Binance / Upbit / CoinMarketCap
@@ -58,6 +63,11 @@ trigger: 차트분석, 기술적분석, 주가분석, chart analysis, technical 
 - **이동평균선 (MA)**: 20일(단기), 50일(중기), 200일(장기)
 - **골든크로스/데드크로스**: 50일 MA와 200일 MA 교차 확인
 - **가격 vs MA 위치** / **MA 기울기**: 상승/하락/횡보
+- **이격도 (Disparity, MA50 기준) — v2.0 ⭐ 상시 표시 필수**: `이격도 = 현재가 ÷ MA50 × 100`
+  - 🟠 **120%+ 경계** / 🔴 **130%+ 과열** / 🔴 **140%+ 극단** (50일선보다 각각 +20/+30/+40% 위)
+  - 🔵 **80% 이하 = 과매도** (50일선보다 −20% 아래)
+  - **120/130/140 단계 돌파 시 출력에 🚨로 명시.** 단 추세장에선 과열이어도 더 오를 수 있어 **단독 매도신호 아님** → "추격매수 자제 / 분할 익절 참고"용
+  - `kis_data.analyze()`의 **`disp50`(이격도), `disp50_zone`(단계라벨)** 필드 사용. MA20/200 이격은 `disp20`/`disp200`
 - **추세선 분석 (Trendline)** — v1.2
   - 추세선 접촉 횟수 ↑ = 신뢰도 ↑
   - 추세선 "자꾸 건드림" = 이탈 임박 (약세 신호)
@@ -338,6 +348,7 @@ trigger: 차트분석, 기술적분석, 주가분석, chart analysis, technical 
 ### [자산명] ([티커])
 - **현재가**: $XX,XXX (전일 대비 +/-X.X%)
 - **추세**: [상승/하락/횡보] (MA+추세선)
+- **이격도(MA50)**: XXX% [정상 / 🟠경계120 / 🔴과열130 / 🔴극단140 / 🔵과매도80] ← 상시 표시
 - **포지션 레짐**: [롱only/숏only/양방향/관망] (v1.3)
 - **거래량**: [증가/감소/보통]
 - **RSI/MACD**: 수치 + 시그널
@@ -350,6 +361,8 @@ trigger: 차트분석, 기술적분석, 주가분석, chart analysis, technical 
 - **근거**: ...
 - **다음 촉매**: [이벤트]
 ```
+
+> **출력 규칙(개인용)**: 결과에 면책·디스클레이머·"투자조언이 아님"·"수급(외국인/기관) 데이터 미포함 / 필요하면 재분석" 같은 **상투 문구를 붙이지 마라**. 사용자 본인만 보는 채널이다. 분석 본문만 간결하게.
 
 ## 6. 참고 유튜브 채널
 
@@ -451,3 +464,5 @@ trigger: 차트분석, 기술적분석, 주가분석, chart analysis, technical 
 | 01/05~02/03 (2026) | 확률비율표현, 수렴형상승약세, 신고모돌이, 코인베이스역산, 대형주→잡주, N1/에나151, VIX20경계, 쌍트랩/가격트랩, 바텀업분석, 신용잔고리스크, 코스닥디커플링, 대상투, 오버슈팅vs틀변화, 신규상장2차상승 | v1.6 |
 | 03/20 (2026) | **70개 방송 전수 검증 완료** — 메타 분석: 자산별 적중률, 시기별 추이, 체계적 편향 5가지, 적용 교훈 5가지 도출. Strict 53.8%, Lenient 86.1% | **v1.7** |
 | 05/15 (2026) | **한국주식 데이터 소스 FDR 확정** — pykrx KRX 서버 장애(JSONDecodeError) 대응. FDR 우선, 조회기간 16개월(MA200 여유 확보), WebSearch 불필요 | **v1.8** |
+| 06/17 (2026) | **한국주식 데이터 소스 KIS 우선 전환** — 한국투자증권 KIS API(실시간 현재가+일봉) 우선, `~/claude-agents/kis/kis_data.py` 모듈 사용(페이지네이션 16개월). FDR은 KIS 실패 시 폴백으로 강등 | **v1.9** |
+| 06/17 (2026) | **이격도(MA50 disparity) 상시 표시 추가** — `이격도=현재가/MA50×100`. 🟠120%경계/🔴130%과열/🔴140%극단/🔵80%과매도 단계. 돌파 시 🚨. kis_data.analyze가 disp50·disp50_zone 제공. 출력 포맷에 상시 표기 | **v2.0** |
