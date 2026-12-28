@@ -1740,3 +1740,91 @@ class RebaseOnlyTest(unittest.TestCase):
         self.rc['review']['url'] = 'https://github.com/O/r/pull/1'
         self.manifest({'repositories_root': self.tmp.name, 'base_branches': {'O/r': {'base': 'main'}}})
         self.assertEqual(self.check(), [])
+
+    def fixed_patch(self, base, head):
+        return self.git('patch-id', '--stable', data=self.git(*receipt.REBASE_DIFF_CONFIG,
+            'diff', *receipt.REBASE_DIFF_OPTIONS, '--patch', base, head, '--')).split()[0].decode()
+
+    def whitespace_pair(self, changed, settings=None):
+        self.git('checkout', '--detach', self.b2)
+        self.write('feature', "print('new')\n")
+        self.git('commit', '-am', 'round2 string')
+        h2 = self.head()
+        self.git('checkout', '--detach', self.b3)
+        self.write('feature', changed)
+        self.git('commit', '-am', 'round3 whitespace')
+        h3 = self.head()
+        patch = self.fixed_patch(self.b2, h2)
+        self.assertEqual(patch, self.fixed_patch(self.b3, h3))
+        self.rc['head_sha'] = h3
+        self.rc['review'].update(round_heads=[h2, h2, h3], rebase_only={
+            'round2_base': self.b2, 'patch_id': patch, 'heads': {h3: self.b3}})
+        for key, value in (settings or {}).items():
+            self.git('config', key, value)
+        self.assertTrue(any('공백 보존' in reason for reason in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_string_internal_whitespace(self):
+        self.whitespace_pair("print('n ew')\n")
+
+    def test_indentation_whitespace(self):
+        self.whitespace_pair("    print('new')\n")
+
+    def test_trailing_whitespace(self):
+        self.whitespace_pair("print('new')   \n")
+
+    def test_gitlink_with_ignore_submodules_all(self):
+        self.git('checkout', 'main')
+        os.mkdir(os.path.join(self.repo, 'sub'))
+        self.git('update-index', '--add', '--cacheinfo', '160000', self.before, 'sub')
+        self.git('commit', '-m', 'base gitlink')
+        b2 = self.head()
+        self.git('checkout', '-b', 'gitlink-pr')
+        self.write('feature', 'new\n')
+        self.git('commit', '-am', 'round2')
+        h2 = self.head()
+        self.git('checkout', 'main')
+        self.write('other', 'base advanced\n')
+        self.git('commit', '-am', 'main advanced')
+        b3 = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', b3)
+        self.git('checkout', '-b', 'gitlink-rebase')
+        self.git('cherry-pick', h2)
+        self.rc['review'].update(round_heads=[h2, h2, self.head()], rebase_only={
+            'round2_base': b2, 'patch_id': self.fixed_patch(b2, h2), 'heads': {self.head(): b3}})
+        self.rc['head_sha'] = self.head()
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        self.assertEqual(self.check(), [])
+        self.git('update-index', '--cacheinfo', '160000', h2, 'sub')
+        self.git('-c', 'diff.ignoreSubmodules=none', 'commit', '-m', 'changed gitlink oid')
+        h3 = self.head()
+        self.rc['head_sha'] = h3
+        self.rc['review']['round_heads'][-1] = h3
+        self.rc['review']['rebase_only']['heads'] = {h3: b3}
+        self.assertTrue(self.check())
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_polluted_diff_settings(self):
+        attrs = os.path.join(self.tmp.name, 'attributes')
+        with open(attrs, 'w') as f:
+            f.write('* -diff\n')
+        settings = {'diff.ignoreSubmodules': 'all', 'diff.submodule': 'log', 'diff.algorithm': 'histogram',
+                    'diff.context': '0', 'diff.interHunkContext': '100', 'diff.indentHeuristic': 'true',
+                    'diff.suppressBlankEmpty': 'true', 'diff.mnemonicPrefix': 'true', 'diff.noprefix': 'true',
+                    'diff.relative': 'true', 'diff.wordRegex': '.', 'color.diff': 'always',
+                    'diff.external': '/nonexistent/d127', 'core.quotePath': 'false',
+                    'core.attributesFile': attrs, 'diff.orderFile': '/nonexistent/d127'}
+        for key, value in settings.items():
+            self.git('config', key, value)
+        self.assertEqual(self.check(), [])
+        # Fixture commits must not invoke the deliberately broken diff executable/order file.
+        for key in settings:
+            self.git('config', '--unset', key)
+        self.whitespace_pair("print('n ew')\n", settings=settings)
+
+    def test_normalization_preserves_content_bytes(self):
+        before = b'diff --git a/f b/f\nindex abc..def 100644\n@@ -1 +2 @@ function\n-a b\n+a  b\n'
+        after = b'diff --git a/f b/f\nindex def..012 100644\n@@ -3 +5 @@ other\n-a b\n+a  b\n'
+        self.assertEqual(receipt.normalized_rebase_diff(before), receipt.normalized_rebase_diff(after))
+        self.assertNotEqual(receipt.normalized_rebase_diff(before),
+                            receipt.normalized_rebase_diff(after.replace(b'+a  b', b'+a b')))
