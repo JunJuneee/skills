@@ -1727,7 +1727,7 @@ class RebaseOnlyTest(unittest.TestCase):
                     (self.rc['review']['rebase_only']['patch_id'] + ' 0000\n').encode())
             return original(argv, **kw)
         with patch.object(receipt.subprocess, 'run', side_effect=run):
-            self.assertTrue(any('상태·모드·경로' in x for x in self.check()))
+            self.assertTrue(any('tree' in x for x in self.check()))
 
     def test_empty_diff_is_not_proof(self):
         self.rc['review']['round_heads'] = [self.b2, self.b2, self.b3]
@@ -1761,7 +1761,7 @@ class RebaseOnlyTest(unittest.TestCase):
             'round2_base': self.b2, 'patch_id': patch, 'heads': {h3: self.b3}})
         for key, value in (settings or {}).items():
             self.git('config', key, value)
-        self.assertTrue(any('공백 보존' in reason for reason in self.check()))
+        self.assertTrue(any('tree' in reason for reason in self.check()))
         self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
 
     def test_string_internal_whitespace(self):
@@ -1822,9 +1822,139 @@ class RebaseOnlyTest(unittest.TestCase):
             self.git('config', '--unset', key)
         self.whitespace_pair("print('n ew')\n", settings=settings)
 
-    def test_normalization_preserves_content_bytes(self):
-        before = b'diff --git a/f b/f\nindex abc..def 100644\n@@ -1 +2 @@ function\n-a b\n+a  b\n'
-        after = b'diff --git a/f b/f\nindex def..012 100644\n@@ -3 +5 @@ other\n-a b\n+a  b\n'
-        self.assertEqual(receipt.normalized_rebase_diff(before), receipt.normalized_rebase_diff(after))
-        self.assertNotEqual(receipt.normalized_rebase_diff(before),
-                            receipt.normalized_rebase_diff(after.replace(b'+a  b', b'+a b')))
+
+    def tree_pair(self, base_content, round2_content, main_content, later_content):
+        self.git('checkout', '--detach', self.b2)
+        self.write('feature', base_content)
+        self.git('commit', '-am', 'tree fixture base')
+        b2 = self.head()
+        self.write('feature', round2_content)
+        self.git('commit', '-am', 'tree fixture round2')
+        h2 = self.head()
+        self.git('checkout', '--detach', b2)
+        self.write('feature', main_content)
+        self.write('other', 'main advanced again\n')
+        self.git('commit', '-am', 'tree fixture main')
+        b3 = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', b3)
+        self.write('feature', later_content)
+        self.git('commit', '-am', 'tree fixture round3')
+        h3 = self.head()
+        patch = self.fixed_patch(b2, h2)
+        self.assertEqual(patch, self.fixed_patch(b3, h3))
+        self.rc['head_sha'] = h3
+        self.rc['review'].update(round_heads=[h2, h2, h3], rebase_only={
+            'round2_base': b2, 'patch_id': patch, 'heads': {h3: b3}})
+        return b2, h2, b3, h3
+
+    def repeated_context_pair(self):
+        block = "    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return 'old'\n    e = 5\n    f = 6\n    g = 7\n    h = 8\n"
+        base = 'def first():\n' + block + '\ndef second():\n' + block
+        r2 = base.replace("return 'old'", "return 'new'", 1)
+        r3 = base[:base.index('def second()')] + base[base.index('def second()'):].replace("return 'old'", "return 'new'")
+        self.tree_pair(base, r2, base, r3)
+
+    def test_repeated_context_hunk_moved_to_other_function(self):
+        self.repeated_context_pair()
+        self.assertTrue(any('tree' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_clean_rebase_with_main_change_elsewhere_in_same_file(self):
+        base = ''.join('line %d\n' % i for i in range(30))
+        r2 = base.replace('line 25\n', 'feature 25\n')
+        main = base.replace('line 3\n', 'main 3\n')
+        self.tree_pair(base, r2, main, r2.replace('line 3\n', 'main 3\n'))
+        self.assertEqual(self.check(), [])
+        self.assertIsNone(self.blocked())
+
+    def test_merge_tree_objects_are_temporary(self):
+        from unittest.mock import patch
+        import time
+        common = os.fsdecode(self.git('rev-parse', '--git-common-dir').strip())
+        objects = os.path.realpath(os.path.join(self.repo, common, 'objects'))
+        def listing():
+            return sorted(os.path.relpath(os.path.join(folder, f), objects)
+                          for folder, _, files in os.walk(objects) for f in files)
+        before = listing()
+        original = receipt.subprocess.run
+        calls, temporary = [], []
+        def run(argv, **kwargs):
+            calls.append(argv)
+            if 'merge-tree' in argv:
+                dest = kwargs['env']['GIT_OBJECT_DIRECTORY']
+                self.assertNotEqual(os.path.realpath(dest), objects)
+                self.assertIn(objects, kwargs['env']['GIT_ALTERNATE_OBJECT_DIRECTORIES'])
+                temporary.append(dest)
+            return original(argv, **kwargs)
+        start = time.monotonic()
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertEqual(self.check(), [])
+        elapsed = time.monotonic() - start
+        self.assertEqual(before, listing())
+        self.assertTrue(temporary)
+        self.assertTrue(all(not os.path.exists(p) for p in temporary))
+        self.assertLessEqual(len(calls), 16)
+        self.assertLess(elapsed, receipt.REBASE_VERIFY_SECONDS)
+
+    def test_shared_budget_limits_cumulative_subprocess_delay(self):
+        from unittest.mock import patch
+        import time
+        original = receipt.subprocess.run
+        timeouts = []
+        def delayed(argv, **kwargs):
+            # Each delay is below the old per-process 10s limit; their sum exhausts the budget.
+            timeouts.append(kwargs['timeout'])
+            time.sleep(0.06)
+            return original(argv, **kwargs)
+        with patch.object(receipt, 'REBASE_VERIFY_SECONDS', 0.20):
+            with patch.object(receipt.subprocess, 'run', side_effect=delayed):
+                start = time.monotonic()
+                self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+                self.assertLess(time.monotonic() - start, 0.6)
+        self.assertGreater(len(timeouts), 1)
+        self.assertTrue(all(t <= .20 for t in timeouts))
+        self.assertLess(timeouts[-1], timeouts[0])
+
+    def test_merge_tree_settings_are_fixed(self):
+        for key, value in {'merge.renames': 'false', 'merge.directoryRenames': 'true',
+                           'merge.renormalize': 'true', 'merge.default': 'unavailable',
+                           'merge.custom.driver': '/nonexistent/d127'}.items():
+            self.git('config', key, value)
+        self.assertEqual(self.check(), [])
+
+
+    def test_merge_tree_does_not_write_novel_tree_to_product(self):
+        from unittest.mock import patch
+        import subprocess
+        self.repeated_context_pair()
+        objects = os.path.join(self.repo, '.git', 'objects')
+        def listing():
+            return sorted(os.path.relpath(os.path.join(d, f), objects)
+                          for d, _, files in os.walk(objects) for f in files)
+        before = listing()
+        original = receipt.subprocess.run
+        written = []
+        def run(argv, **kwargs):
+            result = original(argv, **kwargs)
+            if 'merge-tree' in argv:
+                written.append(result.stdout.strip().decode())
+            return result
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertTrue(self.check())
+        self.assertEqual(listing(), before)
+        self.assertTrue(written)
+        for tree in written:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git('cat-file', '-e', tree)
+
+    def test_linked_worktree_uses_common_objects(self):
+        linked = os.path.join(self.tmp.name, 'linked')
+        self.git('worktree', 'add', '--detach', linked, self.h3)
+        self.manifest(dict(self.config, repo_path=linked))
+        self.assertEqual(self.check(), [])
+
+    def test_conflicting_merge_tree_is_not_rebase_only(self):
+        # Whitespace-normalized patch ids match, but applying round 2 onto main conflicts.
+        self.tree_pair('old content\n', 'new content\n', 'old  content\n', 'new content\n')
+        self.assertTrue(any('병합 충돌' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
