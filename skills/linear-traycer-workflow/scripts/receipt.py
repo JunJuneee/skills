@@ -531,7 +531,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
                    GIT_ATTR_NOSYSTEM="1")
-        def git(*args, data=None, extra_env=None):
+        def git(*args, data=None, extra_env=None, clean_stderr=True):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
@@ -540,6 +540,8 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                                     env=dict(env, **(extra_env or {})))
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
+            if clean_stderr and result.stderr:
+                raise ValueError("git stderr 오류")
             return result.stdout
         origin = git("remote", "get-url", "origin").decode().strip()
         remote = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?", origin)
@@ -566,7 +568,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
             try:
                 git("merge-base", "--is-ancestor", ancestor, descendant)
             except subprocess.CalledProcessError as exc:
-                if exc.returncode == 1:
+                if exc.returncode == 1 and not exc.stderr:
                     return "mismatch", "base 출처 조상 검사 실패"
                 raise
         for base, head in pairs:
@@ -575,30 +577,41 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
             if not patch or patch[0].decode("ascii") != evidence["patch_id"].lower():
                 return "mismatch", "patch-id 다름 또는 빈 diff"
         if bases:
-            common = os.fsdecode(git("rev-parse", "--git-common-dir").strip())
+            common = os.fsdecode(git("rev-parse", "--git-common-dir").removesuffix(b"\n"))
             common = os.path.realpath(os.path.join(repo, common))
+            alternate_objects = os.path.join(common, "objects")
+            if (":" in alternate_objects or alternate_objects.startswith('"')
+                    or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in alternate_objects)):
+                raise ValueError("지원하지 않는 alternates 경로")
             # Never execute repository-defined external merge drivers.
             try:
                 drivers = git("config", "--null", "--name-only", "--get-regexp", r"^merge\..*\.driver$")
             except subprocess.CalledProcessError as exc:
-                if exc.returncode != 1:
+                if exc.returncode != 1 or exc.stderr:
                     raise
                 drivers = b""
             driver_config = [arg for key in drivers.split(b"\0") if key
                              for arg in ("-c", os.fsdecode(key) + "=false")]
             with tempfile.TemporaryDirectory(prefix="receipt-rebase-") as objects_dir:
                 object_env = {"GIT_OBJECT_DIRECTORY": objects_dir,
-                              "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(os.path.join(common, "objects"))}
+                              "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate_objects}
                 for head, base in bases.items():
-                    if git("merge-base", "--all", base, heads[1].lower()).strip() != base2.encode():
+                    merge_base = git("merge-base", "--all", base, heads[1].lower()).strip()
+                    if not re.fullmatch(rb"[0-9a-f]{40}(?:\n[0-9a-f]{40})*", merge_base):
+                        raise ValueError("merge-base OID 없음")
+                    if merge_base != base2.encode():
                         return "mismatch", "base 출처 merge-base가 round2_base와 다름"
                     try:
                         tree = git(*REBASE_MERGE_CONFIG, *driver_config, "merge-tree", "--write-tree",
-                                   base, heads[1].lower(), extra_env=object_env).strip()
+                                   base, heads[1].lower(), extra_env=object_env, clean_stderr=True).strip()
                     except subprocess.CalledProcessError as exc:
-                        if exc.returncode == 1:
+                        first_line = (exc.stdout or b"").splitlines()[:1]
+                        if (exc.returncode == 1 and not exc.stderr and first_line
+                                and re.fullmatch(rb"[0-9a-fA-F]{40}", first_line[0])):
                             return "mismatch", "2회째 head의 새 base 병합 충돌"
                         raise
+                    if not re.fullmatch(rb"[0-9a-fA-F]{40}", tree):
+                        raise ValueError("merge-tree OID 없음")
                     if tree != head_trees[head]:
                         return "mismatch", "2회째 head의 새 base 병합 tree와 실제 head tree 다름"
         return "verified", None

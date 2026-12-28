@@ -1958,3 +1958,64 @@ class RebaseOnlyTest(unittest.TestCase):
         self.tree_pair('old content\n', 'new content\n', 'old  content\n', 'new content\n')
         self.assertTrue(any('병합 충돌' in x for x in self.check()))
         self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def relocate_repo(self, name):
+        moved = os.path.join(self.tmp.name, name)
+        os.rename(self.repo, moved)
+        self.repo = moved
+        self.config['repo_path'] = moved
+        self.manifest(self.config)
+
+    def test_korean_and_space_repository_paths(self):
+        for name in ('한글저장소', 'repository with spaces'):
+            with self.subTest(name=name):
+                self.relocate_repo(name)
+                self.assertEqual(self.check(), [])
+                self.assertIsNone(self.blocked())
+
+    def test_ambiguous_alternates_paths_are_unverifiable(self):
+        from unittest.mock import patch
+        original = receipt.subprocess.run
+        for name in ('repo:colon', 'repo\tcontrol'):
+            with self.subTest(name=name):
+                self.relocate_repo(name)
+                def run(argv, **kwargs):
+                    self.assertNotIn('merge-tree', argv)
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(any('리베이스 근거 확인 실패' in x for x in self.check()))
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_merge_tree_environment_failures_are_unverifiable(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        oid = b'a' * 40
+        for code, output, stderr in ((1, b'', b'bad alternate objects'),
+                                     (1, b'', b''), (128, oid, b''),
+                                     (1, oid + b'\nconflict', b'unable to read object'),
+                                     (0, b'', b''), (0, oid, b'object read error')):
+            with self.subTest(code=code, output=output, stderr=stderr):
+                def run(argv, **kwargs):
+                    if 'merge-tree' in argv:
+                        if code:
+                            raise subprocess.CalledProcessError(code, argv, output=output, stderr=stderr)
+                        return subprocess.CompletedProcess(argv, code, output, stderr)
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(self.check())
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_other_git_object_read_errors_are_unverifiable(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        for stage in ('cat-file', 'merge-base', 'config'):
+            with self.subTest(stage=stage):
+                def run(argv, **kwargs):
+                    if stage in argv:
+                        raise subprocess.CalledProcessError(1, argv, output=b'', stderr=b'unable to read object')
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(self.check())
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')

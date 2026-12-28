@@ -198,3 +198,5 @@ merge-tree는 객체를 쓰므로 임시 objects 디렉터리를 `GIT_OBJECT_DIR
 git -c core.attributesFile=/dev/null -c merge.renames=true -c merge.directoryRenames=conflict -c diff.renames=true -c merge.renormalize=false -c merge.default=text -c merge.conflictStyle=merge -c diff.algorithm=myers merge-tree --write-tree <base_k> <round2_head>
 git rev-parse <head_k>^{tree}
 ```
+
+objects alternates 경로는 인용 없이 그대로 전달한다(한글·공백 허용). 콜론이 있거나 큰따옴표로 시작하거나 제어문자가 있는 경로는 merge-tree를 부르지 않고 대조 불가로 접는다. merge-tree rc 1은 stdout 첫 줄에 40자리 tree OID가 있고 stderr가 비어 있을 때만 실제 충돌로 분류한다. OID 없음·다른 종료 코드·stderr 오류는 대조 불가이며, 정상 종료도 유효한 OID와 빈 stderr를 요구한다. 다른 git 단계의 객체 읽기 오류도 대조 불가다.
