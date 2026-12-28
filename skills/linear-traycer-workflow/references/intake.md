@@ -167,17 +167,18 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 }
 ```
 
-`heads` 키 집합은 `round_heads[2:]`와 차단 시 마지막 리뷰 뒤 `head_sha` 가운데 2회째와 다른 head와 정확히 같아야 한다. 리베이스면 새 base 브랜치 커밋, 병합이면 병합해 들인 base 브랜치 커밋을 적는다. 모든 값은 40자리 hex다. 충돌 해결 없이 patch-id가 같고 아래 공백 보존 정규화 diff도 완전히 같은 경우만 조율자가 상향 없이 직접 수행한다.
+`heads` 키 집합은 `round_heads[2:]`와 차단 시 마지막 리뷰 뒤 `head_sha` 가운데 2회째와 다른 head와 정확히 같아야 한다. 리베이스면 새 base 브랜치 커밋, 병합이면 병합해 들인 base 브랜치 커밋을 적는다. 모든 값은 40자리 hex다. 충돌 해결 없이 patch-id가 같고 아래 3-way 병합 tree 대조도 통과한 경우만 조율자가 상향 없이 직접 수행한다.
 
 원장은 run 폴더의 symlink 아닌 `manifest.json`에서 `config.repo_path`·`config.base_branch`를 읽는다. core-ser는 `review.url`의 owner/repo에 해당하는 `config.base_branches["owner/repo"].base`와 `config.repositories_root/repo` 디렉터리를 쓴다. origin(https·ssh·.git 허용)은 리뷰 URL 저장소와 같아야 한다. 원장은 다음을 모두 직접 확인한다.
 
 - `round2_base`가 2회째 head의 조상이고 각 base가 대응 head의 조상이다.
 - `round2_base`가 각 base의 조상이며, 이 base들이 모두 `refs/remotes/origin/<base_branch>`에서 닿는다.
 - 아래 고정 옵션 명령의 첫 필드가 기록한 patch-id와 같다(빈 diff 거부). patch-id는 공백을 정규화하므로 이것만으로 면제하지 않는다.
-- 같은 고정 옵션의 diff에서 `index `로 시작하는 줄만 제거하고 `@@ … @@` 헤더 줄 전체를 `@@`로 바꾼 결과가 2회째와 **바이트 단위로 완전히 같아야 한다**. 문자열 안 공백·들여쓰기·줄 끝 공백과 파일 내용의 줄바꿈은 보존한다. 이것이 내용 동일 판정의 정본이다.
-- raw 대조에도 같은 옵션을 쓰되 `--patch` 대신 `--raw -z`를 쓴다(`--binary`로 함께 출력되는 patch 앞, NUL 두 개로 구분되는 raw 목록만 읽는다). 상태·옛 모드·새 모드·경로 목록도 2회째와 같다.
+- 각 `git merge-base --all <base_k> <round2_head>` 결과가 정확히 `round2_base` 하나여야 한다.
+- 새 base에 2회째 head를 `git merge-tree --write-tree <base_k> <round2_head>`로 충돌 없이 병합한 tree(rc 0)가 실제 `git rev-parse <head_k>^{tree}`와 같아야 한다. 이것이 내용 동일 판정의 정본이다. diff 정규화·raw 비교는 하지 않는다. 공백·gitlink·모드·변경 위치도 tree에 포함된다.
 
-형식 오류는 완료 거부·차단 `unverifiable`다. 저장소·객체·manifest·git 실패는 대조 불가이며 완료에서는 상향 누락 이유에 확인 실패를 붙이고, 차단에서는 `unverifiable`로 구분한다. 확인 결과 patch-id·base 출처가 다르면 기존처럼 상향 누락이다. git은 환경 영향을 차단하고 호출마다 약 10초 제한을 둔다.
+
+형식 오류는 완료 거부·차단 `unverifiable`다. 저장소·객체·manifest·git 실패는 대조 불가이며 완료에서는 상향 누락 이유에 확인 실패를 붙이고, 차단에서는 `unverifiable`로 구분한다. 확인 결과 patch-id·base 출처·tree가 다르거나 병합 충돌이면 기존처럼 상향 누락이다. git 검증 전체에 monotonic 기준 8초 공유 예산을 두고, 호출마다 min(10초, 남은 예산)으로 제한한다. 예산 소진은 대조 불가다.
 
 조율자의 patch-id 기록 명령(2회째·각 이후 head에 동일 적용):
 
@@ -185,4 +186,15 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 git -c core.attributesFile=/dev/null -c core.quotePath=true -c diff.suppressBlankEmpty=false diff --ignore-submodules=none --submodule=short --no-renames --full-index --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U3 --diff-algorithm=myers --no-indent-heuristic --inter-hunk-context=0 --no-relative --word-diff=none --output-indicator-new=+ --output-indicator-old=- '--output-indicator-context= ' -O/dev/null --patch <base> <head> -- | git patch-id --stable
 ```
 
-이 명령은 submodule 변경을 숨기지 않으며 알고리즘·문맥·출력 형식과 전역 attributes 파일을 고정한다. 원장은 동일 옵션으로 diff를 한 번 뽑아 patch-id와 공백 보존 정규화 대조에 함께 쓰고, raw에도 같은 고정 옵션을 적용한다. `GIT_*` 환경 변수와 전역·시스템 git 설정도 차단한다.
+이 명령은 submodule 변경을 숨기지 않으며 알고리즘·문맥·출력 형식과 전역 attributes 파일을 고정한다. 원장은 동일 옵션으로 patch-id를 재계산한다. `GIT_*` 환경 변수와 전역·시스템 git 설정도 차단한다.
+
+조율자는 push 전에 `git merge-base --all <base_k> <round2_head>`가 `round2_base` 하나인지 확인하고, `git merge-tree --write-tree <base_k> <round2_head>`의 tree와 `git rev-parse <head_k>^{tree}`를 비교한다. 리베이스 결과가 3-way 병합 tree와 다르면(드문 경우) 면제되지 않고 정상 상향이 필요하다.
+
+merge-tree는 객체를 쓰므로 임시 objects 디렉터리를 `GIT_OBJECT_DIRECTORY`로, `git rev-parse --git-common-dir` 기준 실제 objects 경로를 `GIT_ALTERNATE_OBJECT_DIRECTORIES`로 지정한다(worktree도 공용 objects를 사용). 조율자도 이 격리 환경에서 확인하고 끝나면 임시 디렉터리를 삭제한다. 원장은 merge.renames=true, merge.directoryRenames=conflict, diff.renames=true, merge.renormalize=false, merge.default=text, merge.conflictStyle=merge, diff.algorithm=myers, core.attributesFile=/dev/null을 -c로 고정한다. 저장소 외부 merge driver는 false로 덮어써 실행하지 않고 충돌로 접는다.
+
+임시 objects 환경을 설정하고 외부 merge driver 설정을 위와 같이 차단한 뒤 다음 고정 명령의 첫 출력을 비교한다.
+
+```sh
+git -c core.attributesFile=/dev/null -c merge.renames=true -c merge.directoryRenames=conflict -c diff.renames=true -c merge.renormalize=false -c merge.default=text -c merge.conflictStyle=merge -c diff.algorithm=myers merge-tree --write-tree <base_k> <round2_head>
+git rev-parse <head_k>^{tree}
+```

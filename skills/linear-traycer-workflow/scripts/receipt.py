@@ -20,6 +20,8 @@ import sys
 import subprocess
 import stat
 import types
+import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import resolve as resolver  # noqa: E402
@@ -475,19 +477,21 @@ REBASE_DIFF_OPTIONS = ("--ignore-submodules=none", "--submodule=short", "--no-re
                        "--output-indicator-context= ", "-O/dev/null")
 
 
-def normalized_rebase_diff(diff):
-    """Remove only object ids and hunk positions/context labels; preserve content bytes."""
-    return b"\n".join(b"@@" if line.startswith(b"@@ ") else line
-                      for line in diff.split(b"\n") if not line.startswith(b"index "))
+REBASE_VERIFY_SECONDS = 8.0
+REBASE_MERGE_CONFIG = ("-c", "core.attributesFile=/dev/null", "-c", "merge.renames=true",
+                       "-c", "merge.directoryRenames=conflict", "-c", "diff.renames=true",
+                       "-c", "merge.renormalize=false", "-c", "merge.default=text",
+                       "-c", "merge.conflictStyle=merge", "-c", "diff.algorithm=myers")
 
 
 def rebase_only_check(review, head_sha, runs_dir, run_id):
     """D127: (verified|format|unverifiable|mismatch, reason), or None for legacy receipts.
 
-    Only local objects are read. Never trust a coordinator's patch-id or ambient git environment.
+    Product objects are read-only; merge objects are temporary. Never trust a coordinator's patch-id or ambient git environment.
     """
     if "rebase_only" not in review:
         return None
+    deadline = time.monotonic() + REBASE_VERIFY_SECONDS
     evidence = review["rebase_only"]
     def sha(value):
         return isinstance(value, str) and SHA.fullmatch(value)
@@ -525,10 +529,18 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                 or not isinstance(branch, str) or not branch):
             raise ValueError("저장소·base_branch 없음")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
-        def git(*args, data=None):
-            return subprocess.run(["git", "-C", repo, *args], input=data, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=10, check=True, env=env).stdout
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_ATTR_NOSYSTEM="1")
+        def git(*args, data=None, extra_env=None):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
+            result = subprocess.run(["git", "-C", repo, *args], input=data, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=min(10, remaining), check=True,
+                                    env=dict(env, **(extra_env or {})))
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
+            return result.stdout
         origin = git("remote", "get-url", "origin").decode().strip()
         remote = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?", origin)
         if not remote or remote.group(1).lower() != owner_repo.lower():
@@ -537,9 +549,16 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
         git("check-ref-format", ref)
         base2 = evidence["round2_base"].lower()
         pairs = [(base2, heads[1].lower()), *[(b, h) for h, b in bases.items()]]
-        # Missing objects are an environment failure, not a disproved ancestry claim.
-        for obj in {ref, base2, *[x for pair in pairs for x in pair]}:
-            git("cat-file", "-e", obj + "^{commit}")
+        # Batch object existence/type checks and actual head trees in one process.
+        objects = sorted({ref + "^{commit}", *[x + "^{commit}" for pair in pairs for x in pair]})
+        trees = [h + "^{tree}" for h in bases]
+        lines = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                    data=("\n".join(objects + trees) + "\n").encode()).splitlines()
+        if (len(lines) != len(objects) + len(trees)
+                or any(not re.fullmatch(rb"[0-9a-f]{40} commit", line) for line in lines[:len(objects)])
+                or any(not re.fullmatch(rb"[0-9a-f]{40} tree", line) for line in lines[len(objects):])):
+            raise ValueError("커밋·tree 객체 없음")
+        head_trees = dict(zip(bases, [line.split()[0] for line in lines[len(objects):]]))
         ancestry = [(base2, heads[1].lower()), (base2, ref)]
         for h, b in bases.items():
             ancestry.extend([(b, h), (base2, b), (b, ref)])
@@ -550,25 +569,38 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                 if exc.returncode == 1:
                     return "mismatch", "base 출처 조상 검사 실패"
                 raise
-        signatures, normalized = [], []
         for base, head in pairs:
             diff = git(*REBASE_DIFF_CONFIG, "diff", *REBASE_DIFF_OPTIONS, "--patch", base, head, "--")
-            normalized.append(normalized_rebase_diff(diff))
             patch = git("patch-id", "--stable", data=diff).split()
             if not patch or patch[0].decode("ascii") != evidence["patch_id"].lower():
                 return "mismatch", "patch-id 다름 또는 빈 diff"
-            # --binary also emits a patch; -z separates the leading raw list with two NULs.
-            raw = git(*REBASE_DIFF_CONFIG, "diff", *REBASE_DIFF_OPTIONS, "--raw", "-z",
-                      base, head, "--").split(b"\0\0", 1)[0].split(b"\0")
-            signature = []
-            for i in range(0, len(raw) - 1, 2):
-                fields = raw[i].split()
-                signature.append((fields[4], fields[0][1:], fields[1], raw[i + 1]))
-            signatures.append(signature)
-        if any(value != signatures[0] for value in signatures[1:]):
-            return "mismatch", "변경 상태·모드·경로 다름"
-        if any(value != normalized[0] for value in normalized[1:]):
-            return "mismatch", "공백 보존 정규화 diff 다름"
+        if bases:
+            common = os.fsdecode(git("rev-parse", "--git-common-dir").strip())
+            common = os.path.realpath(os.path.join(repo, common))
+            # Never execute repository-defined external merge drivers.
+            try:
+                drivers = git("config", "--null", "--name-only", "--get-regexp", r"^merge\..*\.driver$")
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    raise
+                drivers = b""
+            driver_config = [arg for key in drivers.split(b"\0") if key
+                             for arg in ("-c", os.fsdecode(key) + "=false")]
+            with tempfile.TemporaryDirectory(prefix="receipt-rebase-") as objects_dir:
+                object_env = {"GIT_OBJECT_DIRECTORY": objects_dir,
+                              "GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(os.path.join(common, "objects"))}
+                for head, base in bases.items():
+                    if git("merge-base", "--all", base, heads[1].lower()).strip() != base2.encode():
+                        return "mismatch", "base 출처 merge-base가 round2_base와 다름"
+                    try:
+                        tree = git(*REBASE_MERGE_CONFIG, *driver_config, "merge-tree", "--write-tree",
+                                   base, heads[1].lower(), extra_env=object_env).strip()
+                    except subprocess.CalledProcessError as exc:
+                        if exc.returncode == 1:
+                            return "mismatch", "2회째 head의 새 base 병합 충돌"
+                        raise
+                    if tree != head_trees[head]:
+                        return "mismatch", "2회째 head의 새 base 병합 tree와 실제 head tree 다름"
         return "verified", None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
             subprocess.SubprocessError) as exc:
