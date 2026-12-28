@@ -79,7 +79,7 @@ python3 scripts/preflight.py --project core-ser --from-linear --repo SaladLabInc
             "round_heads": ["<1회째 리뷰가 본 40자리 head SHA>", "<2회째 head SHA>"]}}
 ```
 
-`review.round_heads`는 회차마다 리뷰가 판정한 PR head SHA(40자리)를 순서대로 적은 목록이다. 길이는 `rounds`와 같고, 완료 영수증이면 마지막 항목이 `head_sha`와 같다. 차단 영수증의 `head_sha`는 마지막 리뷰 뒤에 올린 head일 수 있다. 이것도 2회째 뒤 변경으로 센다. 차단 영수증에 `head_sha`를 적으면 40자리 SHA여야 하고, 아니면 점검은 대조 불가(`unverifiable`)다. 원장은 이 목록으로 2회째 리뷰 뒤 구현이 바뀌었는지 본다. 3회째 이후 head가 모두 2회째와 같으면(코드 변경 없이 판정·결정을 기다렸다가 다시 확인한 리뷰) 상향을 요구하지 않는다. 목록이 없거나 형식이 틀리면 바뀐 것으로 보고 상향 기록을 요구하며, 형식 오류는 그 자체로 거부 사유다 (JAY-719, 2026-12-01).
+`review.round_heads`는 회차마다 리뷰가 판정한 PR head SHA(40자리)를 순서대로 적은 목록이다. 길이는 `rounds`와 같고, 완료 영수증이면 마지막 항목이 `head_sha`와 같다. 차단 영수증의 `head_sha`는 마지막 리뷰 뒤에 올린 head일 수 있다. 이것도 2회째 뒤 변경으로 센다. 차단 영수증에 `head_sha`를 적으면 40자리 SHA여야 하고, 아니면 점검은 대조 불가(`unverifiable`)다. 원장은 이 목록으로 2회째 리뷰 뒤 구현이 바뀌었는지 본다. 3회째 이후 head가 모두 2회째와 같으면(코드 변경 없이 판정·결정을 기다렸다가 다시 확인한 리뷰) 상향을 요구하지 않는다. 또는 아래 D127 `review.rebase_only`가 확인되면 상향을 요구하지 않는다. 목록이 없거나 형식이 틀리면 바뀐 것으로 보고 상향 기록을 요구하며, 형식 오류는 그 자체로 거부 사유다 (JAY-719, 2026-12-01).
 
 재개 실행(`agent-resume`)은 같은 PR의 앞 실행을 잇는다.
 
@@ -121,7 +121,7 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 | 실행 모델 확인 | `verified_from_transcript`가 참. Claude 별칭만 확인됐으면 `alias_only: true`를 적으며 최종 줄이 L이 아닐 때만 인정 |
 | 리뷰 세션 | 구현 세션과 다른 `session_id` |
 | 리뷰 횟수 | `limits.review_rounds` 이하이고 미해결 유효 지적 0건. 상한을 넘겼으면 완료가 아니라 차단으로 넘긴다 |
-| 상향 | 리뷰가 3회 이상이고 올릴 대상이 있으면 `escalation` 기록 또는 `inherited`로 대조한 앞 실행의 상향 상태가 있어야 한다. 단 `round_heads`에서 3회째 이후 head가 모두 2회째와 같으면 요구하지 않는다. `round_heads`가 있으면 길이가 `rounds`와 같고 모두 40자리 SHA이며 마지막이 `head_sha`와 같아야 한다 |
+| 상향 | 리뷰가 3회 이상이고 올릴 대상이 있으면 `escalation` 기록 또는 `inherited`로 대조한 앞 실행의 상향 상태가 있어야 한다. 단 `round_heads`에서 3회째 이후 head가 모두 2회째와 같거나 `review.rebase_only`가 원장에서 확인되면 요구하지 않는다. `round_heads`가 있으면 길이가 `rounds`와 같고 모두 40자리 SHA이며 마지막이 `head_sha`와 같아야 한다 |
 | 줄 | 명세의 줄과 같거나 높음 |
 
 종료 코드는 0 통과, 2 불일치다. 형식이 틀리거나 읽을 수 없는 입력도 2다. PR 상태·head·Linear 상태는 이 스크립트가 보지 않고 실행기가 확인한다. `roster` 키가 아예 없는 명세(이 규칙 전에 발송된 실행)와 완료가 아닌 영수증은 대조하지 않고 통과시킨다. 명세에 `policy`가 없으면 현재 정책이 발송 때와 같을 때만 대조한다.
@@ -154,3 +154,26 @@ python3 scripts/receipt.py validate --manifest manifest.json --receipt receipt.j
 - 시작할 때 `agent-running`을 붙이고, 완료·차단·대기로 끝날 때 반드시 뗀다.
 - 완료 확인이 정책의 `intake.slot_timeout_hours`를 넘겨 실패하면 알리고 슬롯을 비운다. 무기한 점유하지 않는다.
 - 실행 결과 기록은 덮어쓰지 않고 이어 쓴다. 차단으로 끝난 실행이 나중에 완료되면 새 기록으로 남긴다.
+
+### 리베이스·base 병합만 한 변경 근거(D127)
+
+완료·차단 영수증 `review`에 선택 필드로 적는다. 없으면 기존 판정 그대로이며 옛 영수증은 소급하지 않는다.
+
+```json
+"rebase_only": {
+  "round2_base": "<2회째 head가 올라앉은 base 커밋 40자리 hex>",
+  "patch_id": "<git patch-id --stable 첫 필드 40자리 hex>",
+  "heads": {"<2회째와 다른 이후 head 40자리 hex>": "<그 head의 base 커밋 40자리 hex>"}
+}
+```
+
+`heads` 키 집합은 `round_heads[2:]`와 차단 시 마지막 리뷰 뒤 `head_sha` 가운데 2회째와 다른 head와 정확히 같아야 한다. 리베이스면 새 base 브랜치 커밋, 병합이면 병합해 들인 base 브랜치 커밋을 적는다. 모든 값은 40자리 hex다. 충돌 해결 없이 patch-id가 같은 경우만 조율자가 상향 없이 직접 수행한다.
+
+원장은 run 폴더의 symlink 아닌 `manifest.json`에서 `config.repo_path`·`config.base_branch`를 읽는다. core-ser는 `review.url`의 owner/repo에 해당하는 `config.base_branches["owner/repo"].base`와 `config.repositories_root/repo` 디렉터리를 쓴다. origin(https·ssh·.git 허용)은 리뷰 URL 저장소와 같아야 한다. 원장은 다음을 모두 직접 확인한다.
+
+- `round2_base`가 2회째 head의 조상이고 각 base가 대응 head의 조상이다.
+- `round2_base`가 각 base의 조상이며, 이 base들이 모두 `refs/remotes/origin/<base_branch>`에서 닿는다.
+- 각 `git diff --binary --full-index --no-renames <base> <head> | git patch-id --stable` 첫 필드가 기록한 patch-id와 같다(빈 diff 거부).
+- `git diff --raw --no-renames <base> <head>`의 상태·옛 모드·새 모드·경로 목록도 2회째와 같다.
+
+형식 오류는 완료 거부·차단 `unverifiable`다. 저장소·객체·manifest·git 실패는 대조 불가이며 완료에서는 상향 누락 이유에 확인 실패를 붙이고, 차단에서는 `unverifiable`로 구분한다. 확인 결과 patch-id·base 출처가 다르면 기존처럼 상향 누락이다. git은 환경 영향을 차단하고 호출마다 약 10초 제한을 둔다.
