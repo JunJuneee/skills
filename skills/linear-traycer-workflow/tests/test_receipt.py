@@ -1991,10 +1991,10 @@ class RebaseOnlyTest(unittest.TestCase):
         import subprocess
         original = receipt.subprocess.run
         oid = b'a' * 40
-        for code, output, stderr in ((1, b'', b'bad alternate objects'),
+        for code, output, stderr in ((1, b'', b'error: bad alternate objects'),
                                      (1, b'', b''), (128, oid, b''),
-                                     (1, oid + b'\nconflict', b'unable to read object'),
-                                     (0, b'', b''), (0, oid, b'object read error')):
+                                     (1, oid + b'\nconflict', b'fatal: unable to read object'),
+                                     (0, b'', b''), (0, oid, b'warning: advisory\nerror: object read error')):
             with self.subTest(code=code, output=output, stderr=stderr):
                 def run(argv, **kwargs):
                     if 'merge-tree' in argv:
@@ -2014,8 +2014,43 @@ class RebaseOnlyTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 def run(argv, **kwargs):
                     if stage in argv:
-                        raise subprocess.CalledProcessError(1, argv, output=b'', stderr=b'unable to read object')
+                        raise subprocess.CalledProcessError(1, argv, output=b'', stderr=b'fatal: unable to read object')
                     return original(argv, **kwargs)
                 with patch.object(receipt.subprocess, 'run', side_effect=run):
                     self.assertTrue(self.check())
                     self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+
+    def test_real_git_warning_does_not_reject_valid_rebase(self):
+        import subprocess
+        self.git('config', 'core.fsyncObjectFiles', 'true')
+        result = subprocess.run(['git', '-C', self.repo, 'rev-parse', 'HEAD'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10)
+        self.assertIn(b'warning:', result.stderr)
+        self.assertIn(b'core.fsyncObjectFiles', result.stderr)
+        self.assertEqual(self.check(), [])
+        self.assertIsNone(self.blocked())
+
+    def test_real_git_warning_does_not_hide_forged_base(self):
+        self.git('config', 'core.fsyncObjectFiles', 'true')
+        self.rc['review']['rebase_only']['heads'][self.h3] = self.h3
+        self.assertTrue(any('조상' in reason for reason in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_conflict_with_advisory_stderr_is_still_mismatch(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        def run(argv, **kwargs):
+            if 'merge-tree' in argv:
+                raise subprocess.CalledProcessError(1, argv, output=b'a' * 40 + b'\nconflict',
+                                                    stderr=b'warning: advisory\nhint: details')
+            return original(argv, **kwargs)
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_git_stderr_classification_uses_error_line_prefix(self):
+        self.assertFalse(receipt.git_stderr_error(b'warning: error: quoted text\nhint: note'))
+        self.assertFalse(receipt.git_stderr_error(b'other advisory line'))
+        self.assertTrue(receipt.git_stderr_error(b'warning: note\nerror: object missing'))
+        self.assertTrue(receipt.git_stderr_error(b'fatal: object missing\n'))

@@ -199,4 +199,6 @@ git -c core.attributesFile=/dev/null -c merge.renames=true -c merge.directoryRen
 git rev-parse <head_k>^{tree}
 ```
 
-objects alternates 경로는 인용 없이 그대로 전달한다(한글·공백 허용). 콜론이 있거나 큰따옴표로 시작하거나 제어문자가 있는 경로는 merge-tree를 부르지 않고 대조 불가로 접는다. merge-tree rc 1은 stdout 첫 줄에 40자리 tree OID가 있고 stderr가 비어 있을 때만 실제 충돌로 분류한다. OID 없음·다른 종료 코드·stderr 오류는 대조 불가이며, 정상 종료도 유효한 OID와 빈 stderr를 요구한다. 다른 git 단계의 객체 읽기 오류도 대조 불가다.
+objects alternates 경로는 인용 없이 그대로 전달한다(한글·공백 허용). 콜론이 있거나 큰따옴표로 시작하거나 제어문자가 있는 경로는 merge-tree를 부르지 않고 대조 불가로 접는다. merge-tree rc 1은 stdout 첫 줄에 40자리 tree OID가 있고 stderr에 `error:`·`fatal:`로 시작하는 줄이 없을 때만 실제 충돌로 분류한다. OID 없음·다른 종료 코드·stderr 오류는 대조 불가이며, 정상 종료도 유효한 OID를 요구하며 stderr의 `error:`·`fatal:` 줄은 대조 불가다. 다른 git 단계의 객체 읽기 오류도 대조 불가다.
+
+판정 근거는 rc와 엄격히 파싱한 stdout이다. stderr는 줄별로 `error:`·`fatal:`로 시작하는 줄만 오류로 보며 `warning:`·`hint:` 등 그 밖의 줄은 판정에 쓰지 않는다(경고 문구 목록 없음). alternates·객체 실패는 오류 줄이나 비어 있는/missing stdout으로 검출되며, 경고 자체는 결과 정확성을 바꾸지 않는다.

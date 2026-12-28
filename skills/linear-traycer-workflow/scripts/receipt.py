@@ -484,6 +484,12 @@ REBASE_MERGE_CONFIG = ("-c", "core.attributesFile=/dev/null", "-c", "merge.renam
                        "-c", "merge.conflictStyle=merge", "-c", "diff.algorithm=myers")
 
 
+
+def git_stderr_error(stderr):
+    """Git warnings/hints do not invalidate rc/stdout evidence; explicit errors do."""
+    return any(line.startswith((b"error:", b"fatal:")) for line in (stderr or b"").splitlines())
+
+
 def rebase_only_check(review, head_sha, runs_dir, run_id):
     """D127: (verified|format|unverifiable|mismatch, reason), or None for legacy receipts.
 
@@ -531,7 +537,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
                    GIT_ATTR_NOSYSTEM="1")
-        def git(*args, data=None, extra_env=None, clean_stderr=True):
+        def git(*args, data=None, extra_env=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
@@ -540,7 +546,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                                     env=dict(env, **(extra_env or {})))
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
-            if clean_stderr and result.stderr:
+            if git_stderr_error(result.stderr):
                 raise ValueError("git stderr 오류")
             return result.stdout
         origin = git("remote", "get-url", "origin").decode().strip()
@@ -568,7 +574,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
             try:
                 git("merge-base", "--is-ancestor", ancestor, descendant)
             except subprocess.CalledProcessError as exc:
-                if exc.returncode == 1 and not exc.stderr:
+                if exc.returncode == 1 and not git_stderr_error(exc.stderr):
                     return "mismatch", "base 출처 조상 검사 실패"
                 raise
         for base, head in pairs:
@@ -587,7 +593,7 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
             try:
                 drivers = git("config", "--null", "--name-only", "--get-regexp", r"^merge\..*\.driver$")
             except subprocess.CalledProcessError as exc:
-                if exc.returncode != 1 or exc.stderr:
+                if exc.returncode != 1 or git_stderr_error(exc.stderr):
                     raise
                 drivers = b""
             driver_config = [arg for key in drivers.split(b"\0") if key
@@ -603,10 +609,10 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                         return "mismatch", "base 출처 merge-base가 round2_base와 다름"
                     try:
                         tree = git(*REBASE_MERGE_CONFIG, *driver_config, "merge-tree", "--write-tree",
-                                   base, heads[1].lower(), extra_env=object_env, clean_stderr=True).strip()
+                                   base, heads[1].lower(), extra_env=object_env).strip()
                     except subprocess.CalledProcessError as exc:
                         first_line = (exc.stdout or b"").splitlines()[:1]
-                        if (exc.returncode == 1 and not exc.stderr and first_line
+                        if (exc.returncode == 1 and not git_stderr_error(exc.stderr) and first_line
                                 and re.fullmatch(rb"[0-9a-fA-F]{40}", first_line[0])):
                             return "mismatch", "2회째 head의 새 base 병합 충돌"
                         raise
