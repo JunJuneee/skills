@@ -464,6 +464,23 @@ def round_heads_error(review, head_sha=None):
     return None
 
 
+# Keep coordinator commands in intake.md/review-loop.md aligned with these options.
+REBASE_DIFF_CONFIG = ("-c", "core.attributesFile=/dev/null", "-c", "core.quotePath=true",
+                      "-c", "diff.suppressBlankEmpty=false")
+REBASE_DIFF_OPTIONS = ("--ignore-submodules=none", "--submodule=short", "--no-renames",
+                       "--full-index", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
+                       "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--diff-algorithm=myers",
+                       "--no-indent-heuristic", "--inter-hunk-context=0", "--no-relative",
+                       "--word-diff=none", "--output-indicator-new=+", "--output-indicator-old=-",
+                       "--output-indicator-context= ", "-O/dev/null")
+
+
+def normalized_rebase_diff(diff):
+    """Remove only object ids and hunk positions/context labels; preserve content bytes."""
+    return b"\n".join(b"@@" if line.startswith(b"@@ ") else line
+                      for line in diff.split(b"\n") if not line.startswith(b"index "))
+
+
 def rebase_only_check(review, head_sha, runs_dir, run_id):
     """D127: (verified|format|unverifiable|mismatch, reason), or None for legacy receipts.
 
@@ -533,13 +550,16 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
                 if exc.returncode == 1:
                     return "mismatch", "base 출처 조상 검사 실패"
                 raise
-        signatures = []
+        signatures, normalized = [], []
         for base, head in pairs:
-            diff = git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-renames", base, head, "--")
+            diff = git(*REBASE_DIFF_CONFIG, "diff", *REBASE_DIFF_OPTIONS, "--patch", base, head, "--")
+            normalized.append(normalized_rebase_diff(diff))
             patch = git("patch-id", "--stable", data=diff).split()
             if not patch or patch[0].decode("ascii") != evidence["patch_id"].lower():
                 return "mismatch", "patch-id 다름 또는 빈 diff"
-            raw = git("diff", "--no-ext-diff", "--no-textconv", "--raw", "-z", "--no-renames", base, head, "--").split(b"\0")
+            # --binary also emits a patch; -z separates the leading raw list with two NULs.
+            raw = git(*REBASE_DIFF_CONFIG, "diff", *REBASE_DIFF_OPTIONS, "--raw", "-z",
+                      base, head, "--").split(b"\0\0", 1)[0].split(b"\0")
             signature = []
             for i in range(0, len(raw) - 1, 2):
                 fields = raw[i].split()
@@ -547,6 +567,8 @@ def rebase_only_check(review, head_sha, runs_dir, run_id):
             signatures.append(signature)
         if any(value != signatures[0] for value in signatures[1:]):
             return "mismatch", "변경 상태·모드·경로 다름"
+        if any(value != normalized[0] for value in normalized[1:]):
+            return "mismatch", "공백 보존 정규화 diff 다름"
         return "verified", None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
             subprocess.SubprocessError) as exc:
