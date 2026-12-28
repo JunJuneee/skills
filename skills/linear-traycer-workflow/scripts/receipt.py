@@ -20,6 +20,8 @@ import sys
 import subprocess
 import stat
 import types
+import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import resolve as resolver  # noqa: E402
@@ -464,11 +466,171 @@ def round_heads_error(review, head_sha=None):
     return None
 
 
+# Keep coordinator commands in intake.md/review-loop.md aligned with these options.
+REBASE_DIFF_CONFIG = ("-c", "core.attributesFile=/dev/null", "-c", "core.quotePath=true",
+                      "-c", "diff.suppressBlankEmpty=false")
+REBASE_DIFF_OPTIONS = ("--ignore-submodules=none", "--submodule=short", "--no-renames",
+                       "--full-index", "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
+                       "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--diff-algorithm=myers",
+                       "--no-indent-heuristic", "--inter-hunk-context=0", "--no-relative",
+                       "--word-diff=none", "--output-indicator-new=+", "--output-indicator-old=-",
+                       "--output-indicator-context= ", "-O/dev/null")
+
+
+REBASE_VERIFY_SECONDS = 8.0
+REBASE_MERGE_CONFIG = ("-c", "core.attributesFile=/dev/null", "-c", "merge.renames=true",
+                       "-c", "merge.directoryRenames=conflict", "-c", "diff.renames=true",
+                       "-c", "merge.renormalize=false", "-c", "merge.default=text",
+                       "-c", "merge.conflictStyle=merge", "-c", "diff.algorithm=myers")
+
+
+
+def git_stderr_error(stderr):
+    """Git warnings/hints do not invalidate rc/stdout evidence; explicit errors do."""
+    return any(line.startswith((b"error:", b"fatal:")) for line in (stderr or b"").splitlines())
+
+
+def rebase_only_check(review, head_sha, runs_dir, run_id):
+    """D127: (verified|format|unverifiable|mismatch, reason), or None for legacy receipts.
+
+    Product objects are read-only; merge objects are temporary. Never trust a coordinator's patch-id or ambient git environment.
+    """
+    if "rebase_only" not in review:
+        return None
+    deadline = time.monotonic() + REBASE_VERIFY_SECONDS
+    evidence = review["rebase_only"]
+    def sha(value):
+        return isinstance(value, str) and SHA.fullmatch(value)
+    heads = review.get("round_heads")
+    if (round_heads_error(review) or not isinstance(heads, list) or len(heads) < 2
+            or (head_sha is not None and not sha(head_sha))
+            or not isinstance(evidence, dict) or not sha(evidence.get("round2_base"))
+            or not sha(evidence.get("patch_id")) or not isinstance(evidence.get("heads"), dict)
+            or not all(sha(k) and sha(v) for k, v in evidence["heads"].items())):
+        return "format", "review.rebase_only 형식 오류(40자리 SHA·round_heads 필요)"
+    later = heads[2:] + ([head_sha] if head_sha else [])
+    wanted = {h.lower() for h in later if h.lower() != heads[1].lower()}
+    bases = {h.lower(): b.lower() for h, b in evidence["heads"].items()}
+    if set(bases) != wanted or len(bases) != len(evidence["heads"]):
+        return "format", "review.rebase_only.heads 키 집합이 2회째 뒤 변경 head와 다름"
+    try:
+        if not runs_dir or not isinstance(run_id, str) or not RUN_NAME.fullmatch(run_id) or run_id in (".", ".."):
+            raise ValueError("run 폴더 없음")
+        folder = os.path.join(runs_dir, run_id)
+        path = os.path.join(folder, "manifest.json")
+        if os.path.islink(folder) or os.path.islink(path):
+            raise ValueError("manifest 경로가 symlink")
+        with open(path, encoding="utf-8") as f:
+            config = json.load(f)["config"]
+        match = re.match(r"^https://github\.com/([^/]+)/([^/#?]+)(?:/|$)", review.get("url", ""))
+        if not match:
+            raise ValueError("review.url 저장소 없음")
+        owner_repo = "/".join(match.groups()).removesuffix(".git")
+        repo, branch = config.get("repo_path"), config.get("base_branch")
+        if not repo or not branch:
+            root = config["repositories_root"]
+            branch = config["base_branches"][owner_repo]["base"]
+            repo = os.path.join(root, match.group(2))
+        if (not isinstance(repo, str) or not os.path.isabs(repo) or not os.path.isdir(repo)
+                or not isinstance(branch, str) or not branch):
+            raise ValueError("저장소·base_branch 없음")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1",
+                   GIT_ATTR_NOSYSTEM="1")
+        def git(*args, data=None, extra_env=None):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
+            result = subprocess.run(["git", "-C", repo, *args], input=data, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=min(10, remaining), check=True,
+                                    env=dict(env, **(extra_env or {})))
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired("rebase verification budget", REBASE_VERIFY_SECONDS)
+            if git_stderr_error(result.stderr):
+                raise ValueError("git stderr 오류")
+            return result.stdout
+        origin = git("remote", "get-url", "origin").decode().strip()
+        remote = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?", origin)
+        if not remote or remote.group(1).lower() != owner_repo.lower():
+            raise ValueError("origin 저장소 불일치")
+        ref = "refs/remotes/origin/" + branch
+        git("check-ref-format", ref)
+        base2 = evidence["round2_base"].lower()
+        pairs = [(base2, heads[1].lower()), *[(b, h) for h, b in bases.items()]]
+        # Batch object existence/type checks and actual head trees in one process.
+        objects = sorted({ref + "^{commit}", *[x + "^{commit}" for pair in pairs for x in pair]})
+        trees = [h + "^{tree}" for h in bases]
+        lines = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                    data=("\n".join(objects + trees) + "\n").encode()).splitlines()
+        if (len(lines) != len(objects) + len(trees)
+                or any(not re.fullmatch(rb"[0-9a-f]{40} commit", line) for line in lines[:len(objects)])
+                or any(not re.fullmatch(rb"[0-9a-f]{40} tree", line) for line in lines[len(objects):])):
+            raise ValueError("커밋·tree 객체 없음")
+        head_trees = dict(zip(bases, [line.split()[0] for line in lines[len(objects):]]))
+        ancestry = [(base2, heads[1].lower()), (base2, ref)]
+        for h, b in bases.items():
+            ancestry.extend([(b, h), (base2, b), (b, ref)])
+        for ancestor, descendant in ancestry:
+            try:
+                git("merge-base", "--is-ancestor", ancestor, descendant)
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode == 1 and not git_stderr_error(exc.stderr):
+                    return "mismatch", "base 출처 조상 검사 실패"
+                raise
+        for base, head in pairs:
+            diff = git(*REBASE_DIFF_CONFIG, "diff", *REBASE_DIFF_OPTIONS, "--patch", base, head, "--")
+            patch = git("patch-id", "--stable", data=diff).split()
+            if not patch or patch[0].decode("ascii") != evidence["patch_id"].lower():
+                return "mismatch", "patch-id 다름 또는 빈 diff"
+        if bases:
+            common = os.fsdecode(git("rev-parse", "--git-common-dir").removesuffix(b"\n"))
+            common = os.path.realpath(os.path.join(repo, common))
+            alternate_objects = os.path.join(common, "objects")
+            if (":" in alternate_objects or alternate_objects.startswith('"')
+                    or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in alternate_objects)):
+                raise ValueError("지원하지 않는 alternates 경로")
+            # Never execute repository-defined external merge drivers.
+            try:
+                drivers = git("config", "--null", "--name-only", "--get-regexp", r"^merge\..*\.driver$")
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1 or git_stderr_error(exc.stderr):
+                    raise
+                drivers = b""
+            driver_config = [arg for key in drivers.split(b"\0") if key
+                             for arg in ("-c", os.fsdecode(key) + "=false")]
+            with tempfile.TemporaryDirectory(prefix="receipt-rebase-") as objects_dir:
+                object_env = {"GIT_OBJECT_DIRECTORY": objects_dir,
+                              "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate_objects}
+                for head, base in bases.items():
+                    merge_base = git("merge-base", "--all", base, heads[1].lower()).strip()
+                    if not re.fullmatch(rb"[0-9a-f]{40}(?:\n[0-9a-f]{40})*", merge_base):
+                        raise ValueError("merge-base OID 없음")
+                    if merge_base != base2.encode():
+                        return "mismatch", "base 출처 merge-base가 round2_base와 다름"
+                    try:
+                        tree = git(*REBASE_MERGE_CONFIG, *driver_config, "merge-tree", "--write-tree",
+                                   base, heads[1].lower(), extra_env=object_env).strip()
+                    except subprocess.CalledProcessError as exc:
+                        first_line = (exc.stdout or b"").splitlines()[:1]
+                        if (exc.returncode == 1 and not git_stderr_error(exc.stderr) and first_line
+                                and re.fullmatch(rb"[0-9a-fA-F]{40}", first_line[0])):
+                            return "mismatch", "2회째 head의 새 base 병합 충돌"
+                        raise
+                    if not re.fullmatch(rb"[0-9a-fA-F]{40}", tree):
+                        raise ValueError("merge-tree OID 없음")
+                    if tree != head_trees[head]:
+                        return "mismatch", "2회째 head의 새 base 병합 tree와 실제 head tree 다름"
+        return "verified", None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
+            subprocess.SubprocessError) as exc:
+        return "unverifiable", "저장소·manifest·git 대조 불가: " + type(exc).__name__
+
+
 def changed_after_round2(review, head_sha=None):
     """2회째 리뷰 뒤 구현(head)이 바뀌었는가. round_heads가 없거나 올바르지 않으면 바뀐 것으로 본다(fail closed).
 
     head_sha가 문자열이면 그것도 마지막 head로 본다. 차단 영수증은 마지막 리뷰 뒤에 올린 head를 적을 수 있다.
-    main 병합으로 head가 바뀐 것도 구현 변경으로 센다. 병합과 수정을 구분하지 않는다.
+    근거 없는 main 병합도 구현 변경으로 센다. D127 git 대조는 호출부에서 별도로 적용한다.
     """
     if round_heads_error(review) is not None:
         return True
@@ -479,7 +641,7 @@ def changed_after_round2(review, head_sha=None):
     return any(h.lower() != heads[1].lower() for h in later)
 
 
-def escalation_skip(expected, escalated, review, head_sha=None):
+def escalation_skip(expected, escalated, review, head_sha=None, *, rebase_verified=False):
     """리뷰가 3회째까지 갔고 2회째 지적 뒤 구현이 바뀌었다면 그 구현은 올린 모델이 했어야 한다.
 
     올릴 대상이 있었는데 기록이 없으면 사유를 돌려준다. 2회째 뒤 head가 그대로면(코드 변경 없이 판정·결정만
@@ -487,7 +649,7 @@ def escalation_skip(expected, escalated, review, head_sha=None):
     """
     rounds = review.get("rounds") if isinstance(review, dict) else None
     if (type(rounds) is int and rounds >= 3 and not escalated and expected.get("escalation")
-            and changed_after_round2(review, head_sha)):
+            and not rebase_verified and changed_after_round2(review, head_sha)):
         return "리뷰가 %d회째까지 갔는데 2회째 뒤 구현 상향(fallback reason escalation) 기록이 없음" % rounds
     return None
 
@@ -538,7 +700,11 @@ def blocked_escalation_skip(manifest, receipt, current_policy, *, runs_dir=None)
         bad = "head_sha가 40자리 SHA가 아님"
     if bad:
         return "대조 불가(상향 여부를 확인할 수 없음): %s" % bad
-    return escalation_skip(expected, escalated, review, receipt.get("head_sha"))
+    proof = rebase_only_check(review, head_sha, runs_dir, receipt.get("run_id"))
+    if proof and proof[0] in ("format", "unverifiable"):
+        return "대조 불가(리베이스 근거 확인 실패): %s" % proof[1]
+    return escalation_skip(expected, escalated, review, head_sha,
+                           rebase_verified=bool(proof and proof[0] == "verified"))
 
 
 RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -798,9 +964,17 @@ def compare(manifest, receipt, current_policy, *, runs_dir=None):
     bad = round_heads_error(review, receipt.get("head_sha"))
     if bad:
         reasons.append(bad)
-    skipped = escalation_skip(expected, escalated, review, receipt.get("head_sha"))
+    proof = rebase_only_check(review, receipt.get("head_sha"), runs_dir, receipt.get("run_id"))
+    if proof and proof[0] == "format":
+        reasons.append(proof[1])
+    skipped = escalation_skip(expected, escalated, review, receipt.get("head_sha"),
+                              rebase_verified=bool(proof and proof[0] == "verified"))
     if skipped:
+        if proof and proof[0] != "verified":
+            skipped += "; 리베이스 근거 확인 실패: " + proof[1]
         reasons.append(skipped)
+    elif proof and proof[0] in ("unverifiable", "mismatch"):
+        reasons.append("리베이스 근거 확인 실패: " + proof[1])
     crossed = "cross_reviewer" in roster["roles"]  # D88b 새 배정만 작성 계보를 대조한다(옛 배정은 그대로)
     # 새 배정의 주 리뷰어는 실제 구현 계열의 코드를 볼 리뷰어다(다른 계열 head를 이어받았으면 cross_reviewer).
     reviewer = reviewer_for(expected, actual["family"]) if crossed and actual else roles.get("reviewer")

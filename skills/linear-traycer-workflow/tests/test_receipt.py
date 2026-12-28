@@ -1497,3 +1497,560 @@ class LineageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RebaseOnlyTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, 'r')
+        os.mkdir(self.repo)
+        self.git('init', '-b', 'main')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        self.git('remote', 'add', 'origin', 'git@github.com:o/r.git')
+        self.git('commit', '--allow-empty', '-m', 'bootstrap')
+        self.before = self.head()
+        self.write('feature', 'old\n')
+        self.write('other', 'base\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'base')
+        self.b2 = self.head()
+        self.git('checkout', '-b', 'pr')
+        self.write('feature', 'new\n')
+        self.git('commit', '-am', 'feature')
+        self.h2 = self.head()
+        self.git('checkout', 'main')
+        self.write('other', 'main moved\n')
+        self.git('commit', '-am', 'main')
+        self.b3 = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', self.b3)
+        self.git('checkout', '-b', 'rebased')
+        self.git('cherry-pick', self.h2)
+        self.h3 = self.head()
+        self.r = legacy(roster(switch='off'))
+        self.runs = os.path.join(self.tmp.name, 'runs')
+        os.makedirs(os.path.join(self.runs, 'run'))
+        self.path = os.path.join(self.runs, 'run', 'manifest.json')
+        self.config = {'repo_path': self.repo, 'base_branch': 'main'}
+        self.manifest(self.config)
+        patch = self.git('patch-id', '--stable', data=self.git('diff', '--binary', '--full-index', '--no-renames', self.b2, self.h2)).split()[0].decode()
+        self.rc = done(self.r, run_id='run', head_sha=self.h3, review={'rounds': 3,
+            'round_heads': [self.h2, self.h2, self.h3],
+            'rebase_only': {'round2_base': self.b2, 'patch_id': patch, 'heads': {self.h3: self.b3}}})
+
+    def git(self, *args, data=None):
+        import subprocess
+        return subprocess.run(['git', '-C', self.repo, *args], input=data, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=True, timeout=10).stdout
+
+    def write(self, name, content):
+        with open(os.path.join(self.repo, name), 'w') as f:
+            f.write(content)
+
+    def head(self):
+        return self.git('rev-parse', 'HEAD').decode().strip()
+
+    def manifest(self, config):
+        import json
+        with open(self.path, 'w') as f:
+            json.dump({'config': config}, f)
+
+    def check(self):
+        return receipt.compare({'roster': self.r, 'policy': POLICY}, self.rc, POLICY, runs_dir=self.runs)
+
+    def blocked(self):
+        return receipt.blocked_escalation_skip({'roster': self.r, 'policy': POLICY}, self.rc, POLICY, runs_dir=self.runs)
+
+    def later(self, head):
+        self.rc['head_sha'] = head
+        self.rc['review']['round_heads'][-1] = head
+        self.rc['review']['rebase_only']['heads'] = {head: self.b3}
+
+    def test_rebase_legacy_escalated(self):
+        self.assertEqual(self.check(), [])
+        self.assertIsNone(self.blocked())
+        del self.rc['review']['rebase_only']
+        self.assertTrue(any('구현 상향' in x for x in self.check()))
+        self.rc['fallback'] = [{'role': 'implement', 'from': self.r['roles']['implement']['family'],
+                               'to': self.r['escalation']['family'], 'reason': 'escalation'}]
+        self.rc['implement'].update({k: self.r['escalation'][k] for k in ('family', 'model')})
+        self.assertEqual(self.check(), [])
+
+    def test_merge(self):
+        self.git('checkout', 'pr')
+        self.git('merge', '--no-edit', 'main')
+        self.later(self.head())
+        self.assertEqual(self.check(), [])
+
+    def test_content_change(self):
+        self.write('feature', 'changed\n')
+        self.git('commit', '-am', 'change')
+        self.later(self.head())
+        self.assertTrue(any('patch-id' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_wrong_patch(self):
+        self.rc['review']['rebase_only']['patch_id'] = '0' * 40
+        self.assertTrue(any('patch-id' in x for x in self.check()))
+
+    def test_forged_base(self):
+        self.rc['review']['rebase_only']['heads'][self.h3] = self.h3
+        self.assertTrue(any('조상' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_unavailable(self):
+        original = copy.deepcopy(self.rc)
+        for kind in ('object', 'repo', 'manifest', 'symlink', 'runs'):
+            with self.subTest(kind=kind):
+                self.rc = copy.deepcopy(original)
+                self.manifest(self.config)
+                if kind == 'object':
+                    self.rc['review']['rebase_only']['round2_base'] = '0' * 40
+                elif kind == 'repo':
+                    self.manifest(dict(self.config, repo_path='/nonexistent/d127'))
+                elif kind in ('manifest', 'symlink'):
+                    os.unlink(self.path)
+                    if kind == 'symlink':
+                        os.symlink('/nonexistent/d127', self.path)
+                runs = self.runs
+                if kind == 'runs':
+                    self.runs = None
+                self.assertTrue(self.check())
+                self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+                self.runs = runs
+                if os.path.islink(self.path):
+                    os.unlink(self.path)
+
+    def test_format(self):
+        proof = copy.deepcopy(self.rc['review']['rebase_only'])
+        for change in ({'heads': {}}, {'heads': {self.h3: self.b3, self.h2: self.b2}},
+                       {'round2_base': 'bad'}, {'patch_id': None}, {'heads': []}):
+            with self.subTest(change=change):
+                self.rc['review']['rebase_only'] = dict(proof, **change)
+                self.assertTrue(self.check())
+                self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_post_review_head(self):
+        self.rc['review']['round_heads'] = [self.h2] * 3
+        self.assertIsNone(self.blocked())
+
+    def test_mode(self):
+        os.chmod(os.path.join(self.repo, 'feature'), 0o755)
+        self.git('commit', '-am', 'mode')
+        self.later(self.head())
+        self.assertTrue(self.check())
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_core_ser(self):
+        self.manifest({'repositories_root': self.tmp.name, 'base_branches': {'o/r': {'base': 'main'}}})
+        self.assertEqual(self.check(), [])
+
+    def test_origin_and_env(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'GIT_DIR': '/nonexistent', 'GIT_WORK_TREE': '/nonexistent'}):
+            self.assertEqual(self.check(), [])
+        self.git('remote', 'set-url', 'origin', 'https://github.com/o/else.git')
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_conflict_resolved_rebase(self):
+        import subprocess
+        self.git('checkout', 'main')
+        self.write('feature', 'upstream conflict\n')
+        self.git('commit', '-am', 'conflicting main')
+        newbase = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', newbase)
+        self.git('checkout', 'pr')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('rebase', 'main')
+        self.write('feature', 'hand resolved\n')
+        self.git('add', 'feature')
+        self.git('-c', 'core.editor=true', 'rebase', '--continue')
+        self.later(self.head())
+        self.rc['review']['rebase_only']['heads'][self.head()] = newbase
+        self.assertTrue(any('patch-id' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_git_failure_and_timeout_are_unverifiable(self):
+        import subprocess
+        from unittest.mock import patch
+        for error in (subprocess.TimeoutExpired('git', 10), FileNotFoundError('git'),
+                      subprocess.CalledProcessError(128, 'git')):
+            with patch.object(receipt.subprocess, 'run', side_effect=error):
+                self.assertTrue(self.check())
+                self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_all_base_ancestry_boundaries(self):
+        # A real main commit that is not an ancestor of round 2 is not its base.
+        self.rc['review']['rebase_only']['round2_base'] = self.b3
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+        # A branch base preceding round2_base fails the forward-base requirement.
+        self.git('checkout', '--orphan', 'unrelated')
+        self.git('rm', '-rf', '.')
+        self.write('unrelated', 'unrelated\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'unrelated')
+        self.rc['review']['rebase_only']['round2_base'] = self.head()
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+
+    def test_base_is_ancestor_of_its_head(self):
+        self.git('checkout', 'main')
+        self.write('other', 'future main\n')
+        self.git('commit', '-am', 'future')
+        future = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', future)
+        self.rc['review']['rebase_only']['heads'][self.h3] = future
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_base_cannot_precede_round2_base(self):
+        self.rc['review']['rebase_only']['heads'][self.h3] = self.before
+        self.assertTrue(any('조상' in x for x in self.check()))
+
+    def test_round2_base_must_remain_on_origin(self):
+        self.git('update-ref', 'refs/remotes/origin/main', self.before)
+        self.assertTrue(any('조상' in x for x in self.check()))
+
+    def test_raw_mode_guard_even_when_patch_ids_match(self):
+        from unittest.mock import patch
+        os.chmod(os.path.join(self.repo, 'feature'), 0o755)
+        self.git('commit', '-am', 'mode')
+        self.later(self.head())
+        # Isolate the second guard: a patch-id collision must not waive a mode change.
+        original = receipt.subprocess.run
+        def run(argv, **kw):
+            if 'patch-id' in argv:
+                import subprocess
+                return subprocess.CompletedProcess(argv, 0,
+                    (self.rc['review']['rebase_only']['patch_id'] + ' 0000\n').encode())
+            return original(argv, **kw)
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertTrue(any('tree' in x for x in self.check()))
+
+    def test_empty_diff_is_not_proof(self):
+        self.rc['review']['round_heads'] = [self.b2, self.b2, self.b3]
+        self.rc['head_sha'] = self.b3
+        self.rc['review']['rebase_only']['heads'] = {self.b3: self.b3}
+        self.assertTrue(any('빈 diff' in x for x in self.check()))
+
+
+    def test_core_ser_preserves_repository_key_case(self):
+        self.rc['review']['url'] = 'https://github.com/O/r/pull/1'
+        self.manifest({'repositories_root': self.tmp.name, 'base_branches': {'O/r': {'base': 'main'}}})
+        self.assertEqual(self.check(), [])
+
+    def fixed_patch(self, base, head):
+        return self.git('patch-id', '--stable', data=self.git(*receipt.REBASE_DIFF_CONFIG,
+            'diff', *receipt.REBASE_DIFF_OPTIONS, '--patch', base, head, '--')).split()[0].decode()
+
+    def whitespace_pair(self, changed, settings=None):
+        self.git('checkout', '--detach', self.b2)
+        self.write('feature', "print('new')\n")
+        self.git('commit', '-am', 'round2 string')
+        h2 = self.head()
+        self.git('checkout', '--detach', self.b3)
+        self.write('feature', changed)
+        self.git('commit', '-am', 'round3 whitespace')
+        h3 = self.head()
+        patch = self.fixed_patch(self.b2, h2)
+        self.assertEqual(patch, self.fixed_patch(self.b3, h3))
+        self.rc['head_sha'] = h3
+        self.rc['review'].update(round_heads=[h2, h2, h3], rebase_only={
+            'round2_base': self.b2, 'patch_id': patch, 'heads': {h3: self.b3}})
+        for key, value in (settings or {}).items():
+            self.git('config', key, value)
+        self.assertTrue(any('tree' in reason for reason in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_string_internal_whitespace(self):
+        self.whitespace_pair("print('n ew')\n")
+
+    def test_indentation_whitespace(self):
+        self.whitespace_pair("    print('new')\n")
+
+    def test_trailing_whitespace(self):
+        self.whitespace_pair("print('new')   \n")
+
+    def test_gitlink_with_ignore_submodules_all(self):
+        self.git('checkout', 'main')
+        os.mkdir(os.path.join(self.repo, 'sub'))
+        self.git('update-index', '--add', '--cacheinfo', '160000', self.before, 'sub')
+        self.git('commit', '-m', 'base gitlink')
+        b2 = self.head()
+        self.git('checkout', '-b', 'gitlink-pr')
+        self.write('feature', 'new\n')
+        self.git('commit', '-am', 'round2')
+        h2 = self.head()
+        self.git('checkout', 'main')
+        self.write('other', 'base advanced\n')
+        self.git('commit', '-am', 'main advanced')
+        b3 = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', b3)
+        self.git('checkout', '-b', 'gitlink-rebase')
+        self.git('cherry-pick', h2)
+        self.rc['review'].update(round_heads=[h2, h2, self.head()], rebase_only={
+            'round2_base': b2, 'patch_id': self.fixed_patch(b2, h2), 'heads': {self.head(): b3}})
+        self.rc['head_sha'] = self.head()
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        self.assertEqual(self.check(), [])
+        self.git('update-index', '--cacheinfo', '160000', h2, 'sub')
+        self.git('-c', 'diff.ignoreSubmodules=none', 'commit', '-m', 'changed gitlink oid')
+        h3 = self.head()
+        self.rc['head_sha'] = h3
+        self.rc['review']['round_heads'][-1] = h3
+        self.rc['review']['rebase_only']['heads'] = {h3: b3}
+        self.assertTrue(self.check())
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_polluted_diff_settings(self):
+        attrs = os.path.join(self.tmp.name, 'attributes')
+        with open(attrs, 'w') as f:
+            f.write('* -diff\n')
+        settings = {'diff.ignoreSubmodules': 'all', 'diff.submodule': 'log', 'diff.algorithm': 'histogram',
+                    'diff.context': '0', 'diff.interHunkContext': '100', 'diff.indentHeuristic': 'true',
+                    'diff.suppressBlankEmpty': 'true', 'diff.mnemonicPrefix': 'true', 'diff.noprefix': 'true',
+                    'diff.relative': 'true', 'diff.wordRegex': '.', 'color.diff': 'always',
+                    'diff.external': '/nonexistent/d127', 'core.quotePath': 'false',
+                    'core.attributesFile': attrs, 'diff.orderFile': '/nonexistent/d127'}
+        for key, value in settings.items():
+            self.git('config', key, value)
+        self.assertEqual(self.check(), [])
+        # Fixture commits must not invoke the deliberately broken diff executable/order file.
+        for key in settings:
+            self.git('config', '--unset', key)
+        self.whitespace_pair("print('n ew')\n", settings=settings)
+
+
+    def tree_pair(self, base_content, round2_content, main_content, later_content):
+        self.git('checkout', '--detach', self.b2)
+        self.write('feature', base_content)
+        self.git('commit', '-am', 'tree fixture base')
+        b2 = self.head()
+        self.write('feature', round2_content)
+        self.git('commit', '-am', 'tree fixture round2')
+        h2 = self.head()
+        self.git('checkout', '--detach', b2)
+        self.write('feature', main_content)
+        self.write('other', 'main advanced again\n')
+        self.git('commit', '-am', 'tree fixture main')
+        b3 = self.head()
+        self.git('update-ref', 'refs/remotes/origin/main', b3)
+        self.write('feature', later_content)
+        self.git('commit', '-am', 'tree fixture round3')
+        h3 = self.head()
+        patch = self.fixed_patch(b2, h2)
+        self.assertEqual(patch, self.fixed_patch(b3, h3))
+        self.rc['head_sha'] = h3
+        self.rc['review'].update(round_heads=[h2, h2, h3], rebase_only={
+            'round2_base': b2, 'patch_id': patch, 'heads': {h3: b3}})
+        return b2, h2, b3, h3
+
+    def repeated_context_pair(self):
+        block = "    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return 'old'\n    e = 5\n    f = 6\n    g = 7\n    h = 8\n"
+        base = 'def first():\n' + block + '\ndef second():\n' + block
+        r2 = base.replace("return 'old'", "return 'new'", 1)
+        r3 = base[:base.index('def second()')] + base[base.index('def second()'):].replace("return 'old'", "return 'new'")
+        self.tree_pair(base, r2, base, r3)
+
+    def test_repeated_context_hunk_moved_to_other_function(self):
+        self.repeated_context_pair()
+        self.assertTrue(any('tree' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_clean_rebase_with_main_change_elsewhere_in_same_file(self):
+        base = ''.join('line %d\n' % i for i in range(30))
+        r2 = base.replace('line 25\n', 'feature 25\n')
+        main = base.replace('line 3\n', 'main 3\n')
+        self.tree_pair(base, r2, main, r2.replace('line 3\n', 'main 3\n'))
+        self.assertEqual(self.check(), [])
+        self.assertIsNone(self.blocked())
+
+    def test_merge_tree_objects_are_temporary(self):
+        from unittest.mock import patch
+        import time
+        common = os.fsdecode(self.git('rev-parse', '--git-common-dir').strip())
+        objects = os.path.realpath(os.path.join(self.repo, common, 'objects'))
+        def listing():
+            return sorted(os.path.relpath(os.path.join(folder, f), objects)
+                          for folder, _, files in os.walk(objects) for f in files)
+        before = listing()
+        original = receipt.subprocess.run
+        calls, temporary = [], []
+        def run(argv, **kwargs):
+            calls.append(argv)
+            if 'merge-tree' in argv:
+                dest = kwargs['env']['GIT_OBJECT_DIRECTORY']
+                self.assertNotEqual(os.path.realpath(dest), objects)
+                self.assertIn(objects, kwargs['env']['GIT_ALTERNATE_OBJECT_DIRECTORIES'])
+                temporary.append(dest)
+            return original(argv, **kwargs)
+        start = time.monotonic()
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertEqual(self.check(), [])
+        elapsed = time.monotonic() - start
+        self.assertEqual(before, listing())
+        self.assertTrue(temporary)
+        self.assertTrue(all(not os.path.exists(p) for p in temporary))
+        self.assertLessEqual(len(calls), 16)
+        self.assertLess(elapsed, receipt.REBASE_VERIFY_SECONDS)
+
+    def test_shared_budget_limits_cumulative_subprocess_delay(self):
+        from unittest.mock import patch
+        import time
+        original = receipt.subprocess.run
+        timeouts = []
+        def delayed(argv, **kwargs):
+            # Each delay is below the old per-process 10s limit; their sum exhausts the budget.
+            timeouts.append(kwargs['timeout'])
+            time.sleep(0.06)
+            return original(argv, **kwargs)
+        with patch.object(receipt, 'REBASE_VERIFY_SECONDS', 0.20):
+            with patch.object(receipt.subprocess, 'run', side_effect=delayed):
+                start = time.monotonic()
+                self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+                self.assertLess(time.monotonic() - start, 0.6)
+        self.assertGreater(len(timeouts), 1)
+        self.assertTrue(all(t <= .20 for t in timeouts))
+        self.assertLess(timeouts[-1], timeouts[0])
+
+    def test_merge_tree_settings_are_fixed(self):
+        for key, value in {'merge.renames': 'false', 'merge.directoryRenames': 'true',
+                           'merge.renormalize': 'true', 'merge.default': 'unavailable',
+                           'merge.custom.driver': '/nonexistent/d127'}.items():
+            self.git('config', key, value)
+        self.assertEqual(self.check(), [])
+
+
+    def test_merge_tree_does_not_write_novel_tree_to_product(self):
+        from unittest.mock import patch
+        import subprocess
+        self.repeated_context_pair()
+        objects = os.path.join(self.repo, '.git', 'objects')
+        def listing():
+            return sorted(os.path.relpath(os.path.join(d, f), objects)
+                          for d, _, files in os.walk(objects) for f in files)
+        before = listing()
+        original = receipt.subprocess.run
+        written = []
+        def run(argv, **kwargs):
+            result = original(argv, **kwargs)
+            if 'merge-tree' in argv:
+                written.append(result.stdout.strip().decode())
+            return result
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertTrue(self.check())
+        self.assertEqual(listing(), before)
+        self.assertTrue(written)
+        for tree in written:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git('cat-file', '-e', tree)
+
+    def test_linked_worktree_uses_common_objects(self):
+        linked = os.path.join(self.tmp.name, 'linked')
+        self.git('worktree', 'add', '--detach', linked, self.h3)
+        self.manifest(dict(self.config, repo_path=linked))
+        self.assertEqual(self.check(), [])
+
+    def test_conflicting_merge_tree_is_not_rebase_only(self):
+        # Whitespace-normalized patch ids match, but applying round 2 onto main conflicts.
+        self.tree_pair('old content\n', 'new content\n', 'old  content\n', 'new content\n')
+        self.assertTrue(any('병합 충돌' in x for x in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def relocate_repo(self, name):
+        moved = os.path.join(self.tmp.name, name)
+        os.rename(self.repo, moved)
+        self.repo = moved
+        self.config['repo_path'] = moved
+        self.manifest(self.config)
+
+    def test_korean_and_space_repository_paths(self):
+        for name in ('한글저장소', 'repository with spaces'):
+            with self.subTest(name=name):
+                self.relocate_repo(name)
+                self.assertEqual(self.check(), [])
+                self.assertIsNone(self.blocked())
+
+    def test_ambiguous_alternates_paths_are_unverifiable(self):
+        from unittest.mock import patch
+        original = receipt.subprocess.run
+        for name in ('repo:colon', 'repo\tcontrol'):
+            with self.subTest(name=name):
+                self.relocate_repo(name)
+                def run(argv, **kwargs):
+                    self.assertNotIn('merge-tree', argv)
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(any('리베이스 근거 확인 실패' in x for x in self.check()))
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_merge_tree_environment_failures_are_unverifiable(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        oid = b'a' * 40
+        for code, output, stderr in ((1, b'', b'error: bad alternate objects'),
+                                     (1, b'', b''), (128, oid, b''),
+                                     (1, oid + b'\nconflict', b'fatal: unable to read object'),
+                                     (0, b'', b''), (0, oid, b'warning: advisory\nerror: object read error')):
+            with self.subTest(code=code, output=output, stderr=stderr):
+                def run(argv, **kwargs):
+                    if 'merge-tree' in argv:
+                        if code:
+                            raise subprocess.CalledProcessError(code, argv, output=output, stderr=stderr)
+                        return subprocess.CompletedProcess(argv, code, output, stderr)
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(self.check())
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+    def test_other_git_object_read_errors_are_unverifiable(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        for stage in ('cat-file', 'merge-base', 'config'):
+            with self.subTest(stage=stage):
+                def run(argv, **kwargs):
+                    if stage in argv:
+                        raise subprocess.CalledProcessError(1, argv, output=b'', stderr=b'fatal: unable to read object')
+                    return original(argv, **kwargs)
+                with patch.object(receipt.subprocess, 'run', side_effect=run):
+                    self.assertTrue(self.check())
+                    self.assertEqual(receipt.skip_kind(self.blocked()), 'unverifiable')
+
+
+    def test_real_git_warning_does_not_reject_valid_rebase(self):
+        import subprocess
+        self.git('config', 'core.fsyncObjectFiles', 'true')
+        result = subprocess.run(['git', '-C', self.repo, 'rev-parse', 'HEAD'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10)
+        self.assertIn(b'warning:', result.stderr)
+        self.assertIn(b'core.fsyncObjectFiles', result.stderr)
+        self.assertEqual(self.check(), [])
+        self.assertIsNone(self.blocked())
+
+    def test_real_git_warning_does_not_hide_forged_base(self):
+        self.git('config', 'core.fsyncObjectFiles', 'true')
+        self.rc['review']['rebase_only']['heads'][self.h3] = self.h3
+        self.assertTrue(any('조상' in reason for reason in self.check()))
+        self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_conflict_with_advisory_stderr_is_still_mismatch(self):
+        from unittest.mock import patch
+        import subprocess
+        original = receipt.subprocess.run
+        def run(argv, **kwargs):
+            if 'merge-tree' in argv:
+                raise subprocess.CalledProcessError(1, argv, output=b'a' * 40 + b'\nconflict',
+                                                    stderr=b'warning: advisory\nhint: details')
+            return original(argv, **kwargs)
+        with patch.object(receipt.subprocess, 'run', side_effect=run):
+            self.assertEqual(receipt.skip_kind(self.blocked()), 'escalation_skipped')
+
+    def test_git_stderr_classification_uses_error_line_prefix(self):
+        self.assertFalse(receipt.git_stderr_error(b'warning: error: quoted text\nhint: note'))
+        self.assertFalse(receipt.git_stderr_error(b'other advisory line'))
+        self.assertTrue(receipt.git_stderr_error(b'warning: note\nerror: object missing'))
+        self.assertTrue(receipt.git_stderr_error(b'fatal: object missing\n'))
